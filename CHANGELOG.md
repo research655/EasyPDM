@@ -2,6 +2,14 @@
 
 All notable changes to EasyPDM are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **sparkCAD part numbers (V1).** The vault hands out `PRT`, `SUB`, `ASY`, `CBL` and `WIR` numbers with four digits (`PRT-0001`), one counter per kind, through `POST /api/part-numbers/reserve` for the Fusion add-in, and records who reserved each number and when. Creating a part or assembly with a `partNumber` is refused when the vault did not issue that number or it was already used, also by an item since deleted; numbers are never reused.
+
+### Fixed
+- **The startup migration lock is released when migrations finish.** It was a session lock left on a connection that went back to the pool, so a second start in the same process (the test suite does this for every test) waited on it until the command timed out.
+
 ## [0.7.2]
 
 ### Added

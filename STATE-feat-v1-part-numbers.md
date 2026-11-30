@@ -13,7 +13,7 @@ Updated: 2026-11-30 -- Claude (worker S4, sparkCAD vault)
 - Detail: none
 
 ## Next Single Step
-- [NEXT] Write the failing V1 tests, then migration 060 and the part-number endpoints.
+- [NEXT] Open the V1 PR and merge when every CI check is green.
 
 ## Pointers
 - Branch_States: generated (state_manager.py branches)
