@@ -2,7 +2,7 @@
 Repo: easypdm
 Branch: main
 Last_Verified_SHA: fe54169
-Updated: 2026-11-25 -- Claude (claude.ai chat, sr-drawing-pack coordinator)
+Updated: 2026-11-30 -- Claude (worker S4, V1 part numbers)
 
 ## Current Goal
 - Objective: Build the sparkCAD vault plan in docs/SPEC.md (V1 to V8) exactly as decided in docs/DECISIONS.md; one milestone per PR.
@@ -13,11 +13,11 @@ Updated: 2026-11-25 -- Claude (claude.ai chat, sr-drawing-pack coordinator)
 - Detail: none
 
 ## Next Single Step
-- [NEXT] V1 part numbers on a branch, tests first (`dotnet test EasyPDM.Api.Tests/EasyPDM.Api.Tests.csproj`).
+- [NEXT] V2 hand-over package upload on a branch, after the package JSON schema is agreed with sr-drawing-pack; tests first.
 
 ## Pointers
 - Branch_States: generated (state_manager.py branches)
 - Backlog: BACKLOG.md
 - Latest_ADR: V-013
 - Kept_Branches: spark/admin-only-release (superseded by V-011; delete on Daniel's word)
-- Question_Counter: D8
+- Question_Counter: D11

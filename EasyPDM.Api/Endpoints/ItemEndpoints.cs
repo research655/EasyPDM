@@ -264,6 +264,18 @@ static class ItemEndpoints
             if (body.ItemType != "folder" && body.ItemType != "part" && body.ItemType != "file" && body.ItemType != "assembly")
                 return Results.BadRequest("Nieprawidłowy typ elementu — dozwolone: 'folder', 'part', 'file', 'assembly'.");
 
+            // sparkCAD vault number (V1). Only made items carry one; the database refuses a number
+            // it did not issue or one already used (migration 060), this only gives a clear answer
+            // for input that can never be valid.
+            var partNumber = body.PartNumber;
+            if (partNumber is not null)
+            {
+                if (body.ItemType != "part" && body.ItemType != "assembly")
+                    return Results.BadRequest("Only parts and assemblies carry a part number.");
+                if (!PartNumbers.IsWellFormed(partNumber))
+                    return Results.BadRequest($"Part number {partNumber} was not issued by the vault.");
+            }
+
             await using var conn = new NpgsqlConnection(connectionString);
             await conn.OpenAsync();
 
@@ -315,7 +327,7 @@ static class ItemEndpoints
             // inaczej pokazywałby się PODWÓJNIE: jako korzeń projektu ORAZ zagnieżdżony pod
             // rodzicem. Element bez rodzica dostaje domyślne true (widoczny jako korzeń).
             const string insertSql = """
-                INSERT INTO items (id, project_id, item_type, file_name, properties, item_number, item_number_prefix, item_number_digits, item_number_with_name, status, revision_number, modified_at, root_position, owner_id, owner_locked, created_by, show_in_tree)
+                INSERT INTO items (id, project_id, item_type, file_name, properties, item_number, item_number_prefix, item_number_digits, item_number_with_name, status, revision_number, modified_at, root_position, owner_id, owner_locked, created_by, show_in_tree, part_number)
                 VALUES (
                     @id, @projectId, @itemType, @name, @props::jsonb,
                     CASE WHEN @itemType IN ('part', 'assembly') THEN nextval('item_number_seq') ELSE NULL END,
@@ -337,11 +349,13 @@ static class ItemEndpoints
                     CASE WHEN @itemType IN ('part', 'assembly') THEN @ownerId ELSE NULL END,
                     @itemType IN ('part', 'assembly'),
                     @ownerId,
-                    @showInTree
+                    @showInTree,
+                    @partNumber
                 )
                 RETURNING item_number, item_number_prefix, item_number_digits, item_number_with_name;
                 """;
             await using var insertCmd = new NpgsqlCommand(insertSql, conn);
+            insertCmd.Parameters.AddWithValue("partNumber", (object?)partNumber ?? DBNull.Value);
             insertCmd.Parameters.AddWithValue("id", itemId);
             insertCmd.Parameters.AddWithValue("projectId", (object?)projectId ?? DBNull.Value);
             insertCmd.Parameters.AddWithValue("itemType", body.ItemType);
@@ -351,7 +365,15 @@ static class ItemEndpoints
             insertCmd.Parameters.AddWithValue("rodzaj", (object?)rodzaj ?? DBNull.Value);
             insertCmd.Parameters.AddWithValue("showInTree", body.ParentId is null);
 
-            await using var reader = await insertCmd.ExecuteReaderAsync();
+            NpgsqlDataReader reader;
+            try
+            {
+                reader = await insertCmd.ExecuteReaderAsync();
+            }
+            catch (PostgresException ex) when (partNumber is not null && PartNumbers.RefusalFor(ex, partNumber) is { } refusal)
+            {
+                return refusal;
+            }
             await reader.ReadAsync();
             int? itemNumber = reader.IsDBNull(0) ? null : reader.GetInt32(0);
             string? itemNumberPrefix = reader.IsDBNull(1) ? null : reader.GetString(1);
@@ -394,6 +416,7 @@ static class ItemEndpoints
                 itemNumberLabel = ItemNumbering.Label(itemNumber, itemNumberPrefix, itemNumberDigits),
                 recordName = ItemNumbering.RecordName(itemNumber, itemNumberPrefix, itemNumberDigits,
                     itemNumberWithName, body.Name.Trim()),
+                partNumber,
             });
         }
 
@@ -769,7 +792,7 @@ static class ItemEndpoints
                        i.root_position, i.owner_id, i.owner_locked, u.display_name, i.item_number_digits,
                        EXISTS (SELECT 1 FROM item_attachments ia
                                WHERE ia.item_id = i.id AND ia.preview_role IS NOT NULL) AS kind_locked,
-                       i.item_number_with_name
+                       i.item_number_with_name, i.part_number
                 FROM items i
                 LEFT JOIN users u ON u.id = i.owner_id
                 WHERE i.id = @id;
@@ -823,6 +846,7 @@ static class ItemEndpoints
                     ["ownerId"] = reader.IsDBNull(14) ? null : reader.GetGuid(14),
                     ["ownerLocked"] = reader.GetBoolean(15),
                     ["ownerDisplayName"] = reader.IsDBNull(16) ? null : reader.GetString(16),
+                    ["partNumber"] = reader.IsDBNull(20) ? null : reader.GetString(20),
                 };
             }
 
@@ -1914,7 +1938,7 @@ static class ItemEndpoints
     }
 }
 
-record CreateNodeRequest(string Name, string ItemType, JsonElement? Properties, Guid? ParentId, Guid? Ticket, bool? ExportStep, bool? ExportPdf);
+record CreateNodeRequest(string Name, string ItemType, JsonElement? Properties, Guid? ParentId, Guid? Ticket, bool? ExportStep, bool? ExportPdf, string? PartNumber = null);
 record AttachExistingTicketRequest(Guid ItemId, bool? ExportStep, bool? ExportPdf);
 record ResolveDrawingTicketRequest(Guid ItemId, bool ExportPdf);
 record VisibilityRequest(bool ShowInTree);

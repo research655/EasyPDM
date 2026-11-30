@@ -379,6 +379,43 @@ do not count. The material is sent only when all those solids share one that is 
 because a partial sum would be a plausible-looking wrong number. A very small mass is written
 out in plain decimals rather than as `1.58e-05`. Assemblies are skipped, as in the other two.
 
+#### sparkCAD part numbers (V1)
+
+This fork adds the sparkCAD vault number (`docs/SPEC.md` V1, `docs/DECISIONS.md` V-004, V-005,
+V-012) beside the upstream `item_number` above, which stays as it was. Kinds are `PRT` part,
+`SUB` sub-assembly, `ASY` assembly, `CBL` cable and `WIR` wire, always written `KIND-####`
+(`PRT-0001` to `PRT-9999`); bought and customer parts get none. Each kind has its own counter
+(`part_number_counters`), which only grows and stops at 9999 rather than growing a fifth digit.
+Every number handed out is a row in `part_numbers` with who reserved it (`reserved_by`, plus
+`reserved_by_name` so the name survives a deleted account) and when; rows are never deleted.
+
+An item takes a number through `items.part_number` (parts and assemblies only). The database
+enforces the rules, so every way of creating an item is held to them: the foreign key refuses a
+number the vault did not issue, and the `items_claim_part_number` trigger stamps `used_at` on the
+number and refuses one that already has it, so a number stays used even after its item is
+deleted (`db/migrations/060_part_numbers.sql`). `PartNumbers.RefusalFor` turns those refusals
+into 400 (not issued) and 409 (already used).
+
+Reserve numbers (the Fusion add-in's "Get part numbers", logged in as usual):
+
+```
+POST /api/part-numbers/reserve
+{ "kind": "PRT", "count": 3 }                      kind: PRT|SUB|ASY|CBL|WIR, count: 1..500
+
+201 { "kind": "PRT", "partNumbers": ["PRT-0012", "PRT-0013", "PRT-0014"],
+      "reservedById": "<user guid>", "reservedByName": "Daniel", "reservedAt": "<UTC time>" }
+400 unknown kind or count out of range     409 not enough numbers left in that kind (nothing reserved)
+401 not logged in
+```
+
+The numbers of one call are consecutive and all-or-nothing; concurrent calls never share a
+number. `GET /api/part-numbers/{partNumber}` reads one back: `partNumber`, `kind`, `number`,
+`reservedById`, `reservedByName`, `reservedAt`, `usedAt` (null while unused) and `itemId` (null
+while unused or after the item was deleted); 404 for a number the vault never issued.
+
+`POST /api/projects/{projectId}/nodes` and `POST /api/nodes` take an optional `partNumber`; the
+create answer and `GET /api/items/{id}` return it. A create without one works as before.
+
 Drawings are skipped entirely, material is written for Parts only (an Assembly has none of
 its own), and a mass that is empty or not a plain number is logged and skipped — it is
 normalized to digits and one decimal point first, since it can arrive with a unit and a
@@ -739,7 +776,7 @@ a notification can be marked read or deleted (`DELETE /api/notifications/{id}`).
 | GET | `/api/items?search=&tag=&projectId=` | filtered item list (filtered by project access) |
 | GET | `/api/items/{id}` | item details |
 | GET | `/api/items/by-number/{itemNumber}` | item details by item number instead of guid — used by the SolidWorks macro to resolve a Drawing (.SLDDRW) to the Part/Assembly it documents |
-| POST | `/api/projects/{projectId}/nodes` | creates a Folder/Part/Assembly/File without an upload (optionally with a ticket for a CAD macro) |
+| POST | `/api/projects/{projectId}/nodes` | creates a Folder/Part/Assembly/File without an upload (optionally with a ticket for a CAD macro, and for a Part/Assembly an optional vault `partNumber`) |
 | POST | `/api/projects/{projectId}/items` | **multipart/form-data**: file upload (optional `parentId`) |
 | GET | `/api/items/{id}/file` | download the uploaded file |
 | POST | `/api/items/{id}/duplicate` | duplicates a Part/Assembly (new number, status, owner) |
@@ -776,6 +813,8 @@ a notification can be marked read or deleted (`DELETE /api/notifications/{id}`).
 | GET/PATCH | `/api/settings/item-number-prefixes[/{rodzaj}]` | item number letter prefixes per kind (the 4 Part kinds plus `Zlozenie` = manufactured assembly; purchased/client assemblies reuse the Part kind's prefix) — **administrator only** |
 | GET/PATCH | `/api/settings/item-number-format` | number format for items created from now on: `digits` (minimum width to zero-pad to, 0 = no padding) and `withName` (whether the item's name is appended in brackets). Both optional on PATCH and saved independently, since they are two separate sections in the UI; frozen onto each item as it is created — **administrator only** |
 | GET/POST | `/api/settings/item-number-sequence`, `/reset` | preview/rewind the item number sequence — **administrator only** |
+| POST | `/api/part-numbers/reserve` | reserves the next `count` sparkCAD numbers of one kind for the logged-in user (see "sparkCAD part numbers (V1)") |
+| GET | `/api/part-numbers/{partNumber}` | who reserved a sparkCAD number and when, and the item using it |
 | GET | `/api/settings/logs`, `/logs/{date}`, `/logs/{date}/download` | list of days with a saved log, the last N lines of a given day, download of the full file — **administrator only** |
 
 ## How to run

@@ -23,15 +23,40 @@ static class MigrationRunner
         await using var conn = new NpgsqlConnection(connectionString);
         await conn.OpenAsync();
 
-        // Blokada na poziomie SESJI PostgreSQL — chroni przed dwiema instancjami programu
-        // (np. rolling restart, albo przypadkowe podwójne uruchomienie) próbującymi
-        // zastosować tę samą migrację naraz. Zwalniana automatycznie przy zamknięciu tego
-        // połączenia (koniec tej metody), więc nie trzeba jej ręcznie odblokowywać.
+        // Session-level PostgreSQL lock: keeps two instances of the program (a rolling restart,
+        // an accidental double start) from applying the same migration at once. It must be
+        // released explicitly: closing an Npgsql connection only returns it to the pool, and the
+        // idle pooled session keeps the lock, so the next start in the same process waits on it
+        // until the command times out.
         await using (var lockCmd = new NpgsqlCommand("SELECT pg_advisory_lock(@key);", conn))
         {
             lockCmd.Parameters.AddWithValue("key", AdvisoryLockKey);
             await lockCmd.ExecuteNonQueryAsync();
         }
+
+        try
+        {
+            await ApplyPendingMigrationsLockedAsync(conn, logger);
+        }
+        finally
+        {
+            // After a failed migration the session can sit in an aborted transaction where the
+            // unlock itself fails; the original error matters more, and the program stops anyway.
+            try
+            {
+                await using var unlockCmd = new NpgsqlCommand("SELECT pg_advisory_unlock(@key);", conn);
+                unlockCmd.Parameters.AddWithValue("key", AdvisoryLockKey);
+                await unlockCmd.ExecuteNonQueryAsync();
+            }
+            catch (NpgsqlException ex)
+            {
+                logger.LogWarning(ex, "MigrationRunner: could not release the migration lock.");
+            }
+        }
+    }
+
+    private static async Task ApplyPendingMigrationsLockedAsync(NpgsqlConnection conn, ILogger logger)
+    {
 
         // Samonaprawiające się — działa też na instalacjach sprzed wprowadzenia tego
         // mechanizmu (migracja 027 tworzy tę samą tabelę, ale istniejąca baza mogła jej
