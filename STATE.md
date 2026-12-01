@@ -2,7 +2,7 @@
 Repo: easypdm
 Branch: main
 Last_Verified_SHA: fe54169
-Updated: 2026-11-30 -- Claude (worker S4, V1 part numbers)
+Updated: 2026-11-30 -- Claude (vault worker, upstream 0.10.1 merge)
 
 ## Current Goal
 - Objective: Build the sparkCAD vault plan in docs/SPEC.md (V1 to V8) exactly as decided in docs/DECISIONS.md; one milestone per PR.
@@ -18,6 +18,6 @@ Updated: 2026-11-30 -- Claude (worker S4, V1 part numbers)
 ## Pointers
 - Branch_States: generated (state_manager.py branches)
 - Backlog: BACKLOG.md
-- Latest_ADR: V-013
+- Latest_ADR: V-016
 - Kept_Branches: spark/admin-only-release (superseded by V-011; delete on Daniel's word)
 - Question_Counter: D11

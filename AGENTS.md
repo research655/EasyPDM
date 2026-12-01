@@ -34,8 +34,8 @@ and say so. Daniel does not read code: explain changes in plain words.
 
 ## Git
 - Branch + PR into `main`; never commit to `main`, never force-push, never skip a hook or CI (no `--no-verify`).
-  Pulls are fast-forward only. Hard fork: no upstream pulls; upstream changes are cherry-picked case by case on
-  Daniel's say.
+  Pulls are fast-forward only. Hard fork: no routine upstream pulls; upstream changes come in only on Daniel's say
+  (V-014: upstream 0.10.1 merged once).
 - Standing merge permission (Daniel, 2026-11-25): an agent merges its own PR as soon as CI is green and every
   check passed, then deletes the merged branch and fast-forwards `main`. Never with a red or skipped check.
 - No secrets, tokens or personal paths in the repo.
@@ -45,7 +45,7 @@ and say so. Daniel does not read code: explain changes in plain words.
 Conventions that are easy to miss and have each been got wrong at least once. Everything
 here is about *how* to make a change land correctly — the *what* and *why* of the design
 lives in `TECHNICAL.md`, and the macros carry their own constraints in comments at the top
-of each `.bas` / `.FCMacro` file.
+of each `.bas` file.
 
 ## The built frontend is committed — rebuild it or your change ships nothing
 
@@ -76,9 +76,20 @@ They need a reachable PostgreSQL and run against a **separate schema** (`pdm_tes
 they drop and recreate each time — they never touch `public`. Point them elsewhere with
 `EASYPDM_TEST_CONNECTION_STRING` if needed.
 
+The backup/restore tests also need `pg_dump` and `pg_restore` matching the server (18) on
+`PATH`, and the right to create a database: `pg_dump` takes a whole database, so they work in a
+database of their own (`pdm_backup_test`) rather than the shared one. Tests that make the app
+write its settings file use their own content root (`ContentRoot` on the factory), never
+`EasyPDM.Api/`, where a developer's `appsettings.Local.json` lives.
+
 Checking an endpoint by hand with `curl` is not a substitute: a change once passed every
 live check and still broke CI, because a test asserted on a hard-coded CSV string nobody
 thought to look at.
+
+The suite covers the server only. A commit that touches nothing but the Inventor macros
+(`EasyPDM.Inventor/*.bas`), documentation, the issue templates or the changelog can be pushed
+without it. Anything under `EasyPDM.Api/`, `db/` or the tests
+themselves cannot — and neither can a frontend change, whose bundle the server serves.
 
 ## Commit messages in English
 
@@ -115,6 +126,11 @@ workflow refuses the build:
 - `EasyPDM.Web/src/version.ts` — `APP_VERSION`
 - `packaging/windows/EasyPDM.iss` — `MyAppVersion`
 
-SolidWorks `.swp` macros are deliberately **not** attached by CI — they need compiling on a
-live SolidWorks and are added to the draft by hand. When a release carries macro changes,
-that step is what actually delivers them.
+Three CAD integrations live in repositories of their own, with their own releases, checks and
+CLAUDE.md: the FreeCAD add-on and the drawing sheet generator in
+[pawelcel/EasyPDM-FreeCAD-Addon](https://github.com/pawelcel/EasyPDM-FreeCAD-Addon) (since 0.9), the
+SolidWorks add-in, macros and sheet formats in
+[pawelcel/EasyPDM-SolidWorks-Addon](https://github.com/pawelcel/EasyPDM-SolidWorks-Addon), and the SolidCraft
+plugin with its companion in [pawelcel/EasyPDM-SolidCraft-Addon](https://github.com/pawelcel/EasyPDM-SolidCraft-Addon) (both moved out after 0.9.0,
+with their history). A server change they depend on is
+released here first, and their notes say which EasyPDM version they need.

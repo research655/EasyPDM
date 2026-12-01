@@ -25,18 +25,31 @@ public sealed class EasyPDMWebApplicationFactory : WebApplicationFactory<Program
     public string BackupRoot { get; } = Path.Combine(Path.GetTempPath(), "easypdm-tests-backups-" + Guid.NewGuid().ToString("N"));
     public string LogRoot { get; } = Path.Combine(Path.GetTempPath(), "easypdm-tests-logs-" + Guid.NewGuid().ToString("N"));
 
+    // Dodatkowe ustawienia dla jednego testu, ponad powyższe.
+    public Dictionary<string, string?> ExtraSettings { get; init; } = new();
+
+    // A content root of the test's own, for tests that make the app write its settings file
+    // (appsettings.Local.json lives in the content root, which is otherwise EasyPDM.Api/ in the
+    // repository -- a developer's own configuration).
+    public string? ContentRoot { get; init; }
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
+        if (ContentRoot is not null)
+            builder.UseContentRoot(ContentRoot);
         builder.ConfigureAppConfiguration((_, config) =>
         {
-            config.AddInMemoryCollection(new Dictionary<string, string?>
+            var settings = new Dictionary<string, string?>
             {
                 ["ConnectionString"] = ConnectionString,
                 ["StorageRoot"] = StorageRoot,
                 ["BackupRoot"] = BackupRoot,
                 ["LogRoot"] = LogRoot,
-            });
+            };
+            foreach (var (key, value) in ExtraSettings)
+                settings[key] = value;
+            config.AddInMemoryCollection(settings);
         });
     }
 

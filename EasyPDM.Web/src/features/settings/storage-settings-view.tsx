@@ -1,8 +1,8 @@
-import { Loader2 } from "lucide-react"
+import { Loader2, Trash2 } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 
 import { api } from "@/api/client"
-import type { BackupFrequency, BackupSchedule, StorageInfo } from "@/api/types"
+import type { BackupFrequency, BackupSchedule, StorageInfo, UploadRule } from "@/api/types"
 import { Button } from "@/components/ui/button"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import {
@@ -43,6 +43,8 @@ const DAY_OF_WEEK_OPTIONS: { value: number; labelKey: TranslationKey }[] = [
   { value: 6, labelKey: "backup.dayOfWeek.saturday" },
   { value: 0, labelKey: "backup.dayOfWeek.sunday" },
 ]
+
+const CARD = "rounded-xl bg-card p-4 ring-1 ring-foreground/10"
 
 function pad2(n: number): string {
   return n.toString().padStart(2, "0")
@@ -130,7 +132,9 @@ function StorageSettingsView() {
     <div className="mx-auto max-w-2xl">
       <h2 className="mb-4 text-lg font-semibold tracking-tight">{t("settings.storage")}</h2>
 
-      <div className="rounded-xl bg-card p-4 ring-1 ring-foreground/10">
+      {/* Każda funkcja we własnej karcie, jak w Użytkownikach: lokalizacja, typy plików, kopia
+          zapasowa z odtwarzaniem, kopie automatyczne i strefa niebezpieczna to osobne sprawy. */}
+      <div className={CARD}>
         <SectionLabel>{t("storage.currentLocation")}</SectionLabel>
         <p className="text-sm">{info.path}</p>
         <p className="text-[12.5px] text-muted-foreground">
@@ -155,7 +159,13 @@ function StorageSettingsView() {
           <FormError>{error}</FormError>
           {result && <Hint>{result}</Hint>}
         </div>
+      </div>
 
+      <div className={`mt-4 ${CARD}`}>
+        <UploadRulesSection />
+      </div>
+
+      <div className={`mt-4 ${CARD}`}>
         <SectionLabel>{t("storage.backupLabel")}</SectionLabel>
         <Hint>{t("storage.backupHint")}</Hint>
         <div className="mt-2">
@@ -165,9 +175,14 @@ function StorageSettingsView() {
         </div>
 
         <RestoreSection />
+      </div>
 
+      <div className={`mt-4 ${CARD}`}>
         <AutoBackupSection />
+      </div>
 
+      {/* Czerwona obwódka: to, co tu, kasuje dane bezpowrotnie. */}
+      <div className="mt-4 rounded-xl bg-card p-4 ring-1 ring-destructive/40">
         <DangerZoneSection />
       </div>
 
@@ -196,6 +211,145 @@ function StorageSettingsView() {
   )
 }
 
+// Dozwolone typy przesyłanych plików z limitem dla każdego (zob. UploadPolicy po stronie API).
+// Pusta lista = każdy typ. Limit to liczba MB albo puste pole (bez limitu).
+interface RuleRow {
+  key: number
+  extension: string
+  maxSizeMb: string
+}
+
+function UploadRulesSection() {
+  const { t } = useLanguage()
+  const [rows, setRows] = useState<RuleRow[] | null>(null)
+  const [cadExtensions, setCadExtensions] = useState<string[]>([])
+  const [saving, setSaving] = useState(false)
+  const [saved, setSaved] = useState(false)
+  const [error, setError] = useState("")
+  const nextKey = useRef(0)
+
+  function toRows(rules: UploadRule[]): RuleRow[] {
+    return rules.map((r) => ({ key: nextKey.current++, extension: r.extension, maxSizeMb: r.maxSizeMb?.toString() ?? "" }))
+  }
+
+  useEffect(() => {
+    api
+      .getUploadRules()
+      .then((info) => {
+        setRows(toRows(info.rules))
+        setCadExtensions(info.cadMacroExtensions)
+      })
+      .catch(() => setError(t("database.loadError")))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  if (rows === null) return error ? <FormError>{error}</FormError> : null
+
+  const normalized = (ext: string) => {
+    const e = ext.trim().toLowerCase()
+    return e && !e.startsWith(".") ? "." + e : e
+  }
+  const listed = new Set(rows.map((r) => normalized(r.extension)))
+  const missingCad = rows.length > 0 ? cadExtensions.filter((e) => !listed.has(e)) : []
+
+  function update(key: number, patch: Partial<RuleRow>) {
+    setSaved(false)
+    setRows((rs) => rs!.map((r) => (r.key === key ? { ...r, ...patch } : r)))
+  }
+
+  function addRow(extension = "") {
+    setSaved(false)
+    setRows((rs) => [...rs!, { key: nextKey.current++, extension, maxSizeMb: "" }])
+  }
+
+  function addCadTypes() {
+    setSaved(false)
+    setRows((rs) => [
+      ...rs!,
+      ...cadExtensions.filter((e) => !listed.has(e)).map((e) => ({ key: nextKey.current++, extension: e, maxSizeMb: "" })),
+    ])
+  }
+
+  async function save() {
+    setSaving(true)
+    setError("")
+    setSaved(false)
+    try {
+      const rules = rows!
+        .filter((r) => r.extension.trim() !== "")
+        .map((r) => ({ extension: r.extension, maxSizeMb: r.maxSizeMb.trim() === "" ? null : Number(r.maxSizeMb) }))
+      const result = await api.setUploadRules(rules)
+      setRows(toRows(result.rules))
+      setSaved(true)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("uploadRules.saveFailed"))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <>
+      <SectionLabel>{t("uploadRules.label")}</SectionLabel>
+      <Hint>{t("uploadRules.hint")}</Hint>
+      {rows.length > 0 && (
+        <div className="mt-2 flex flex-col gap-1.5">
+          <div className="grid grid-cols-[8rem_8rem_auto] gap-2 text-[11.5px] font-medium tracking-wide text-muted-foreground uppercase">
+            <span>{t("uploadRules.ext")}</span>
+            <span>{t("uploadRules.limit")}</span>
+            <span />
+          </div>
+          {rows.map((r) => (
+            <div key={r.key} className="grid grid-cols-[8rem_8rem_auto] items-center gap-2">
+              <Input
+                aria-label={t("uploadRules.ext")}
+                value={r.extension}
+                placeholder=".step"
+                onChange={(e) => update(r.key, { extension: e.target.value })}
+              />
+              <Input
+                aria-label={t("uploadRules.limit")}
+                type="number"
+                min={1}
+                value={r.maxSizeMb}
+                placeholder={t("uploadRules.nolimit")}
+                onChange={(e) => update(r.key, { maxSizeMb: e.target.value })}
+              />
+              <div>
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label={t("uploadRules.remove")}
+                  onClick={() => {
+                    setSaved(false)
+                    setRows((rs) => rs!.filter((x) => x.key !== r.key))
+                  }}
+                >
+                  <Trash2 className="size-3.5 text-muted-foreground" />
+                </Button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      {missingCad.length > 0 && <Hint>{t("uploadRules.cadMissing", { list: missingCad.join(", ") })}</Hint>}
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <Button variant="outline" onClick={() => addRow()}>
+          {t("uploadRules.add")}
+        </Button>
+        <Button variant="outline" onClick={addCadTypes} disabled={cadExtensions.every((e) => listed.has(e))}>
+          {t("uploadRules.addCad")}
+        </Button>
+        <Button onClick={save} disabled={saving}>
+          {t("common.save")}
+        </Button>
+        {saved && <Hint>{t("uploadRules.saved")}</Hint>}
+      </div>
+      <FormError>{error}</FormError>
+    </>
+  )
+}
+
 function RestoreSection() {
   const { t } = useLanguage()
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -203,14 +357,21 @@ function RestoreSection() {
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [restoring, setRestoring] = useState(false)
   const [error, setError] = useState("")
-  const [result, setResult] = useState<{ success: boolean; warnings: string; filesRestored: number } | null>(null)
+  const [result, setResult] = useState<{
+    success: boolean
+    warnings: string
+    filesRestored: number
+    filesReplaced: boolean
+  } | null>(null)
+  // Przy błędach pg_restore serwer domyślnie NIE podmienia plików (baza i pliki z różnych chwil).
+  const [replaceDespiteErrors, setReplaceDespiteErrors] = useState(false)
 
   async function performRestore() {
     if (!file) return
     setRestoring(true)
     setError("")
     try {
-      const res = await api.restoreBackup(file)
+      const res = await api.restoreBackup(file, replaceDespiteErrors)
       setConfirmOpen(false)
       setResult(res)
     } catch (err) {
@@ -227,7 +388,11 @@ function RestoreSection() {
       {result ? (
         <div className="flex flex-col gap-2">
           <Hint>
-            {result.success ? t("storage.restoreSuccess") : t("storage.restoreWarnings")}{" "}
+            {result.success
+              ? t("storage.restoreSuccess")
+              : result.filesReplaced
+                ? t("storage.restoreWarnings")
+                : t("storage.restoreFilesKept")}{" "}
             {t("storage.restoreDetail", { count: result.filesRestored })}
           </Hint>
           {result.warnings && (
@@ -255,6 +420,15 @@ function RestoreSection() {
             </Button>
             {file && <span className="text-[12.5px] text-muted-foreground">{file.name}</span>}
           </div>
+          <label className="flex cursor-pointer items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={replaceDespiteErrors}
+              onChange={(e) => setReplaceDespiteErrors(e.target.checked)}
+              className="size-3.5 shrink-0 accent-primary"
+            />
+            {t("storage.restoreReplaceDespiteErrors")}
+          </label>
           <div>
             <Button
               variant="destructive"
@@ -282,7 +456,7 @@ function RestoreSection() {
 }
 
 function AutoBackupSection() {
-  const { t } = useLanguage()
+  const { t, language } = useLanguage()
   const [schedule, setSchedule] = useState<BackupSchedule | null>(null)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState("")
@@ -450,7 +624,7 @@ function AutoBackupSection() {
 
         <Hint>
           {schedule.lastRunAt
-            ? t("backup.lastRun", { when: new Date(schedule.lastRunAt).toLocaleString("pl-PL") })
+            ? t("backup.lastRun", { when: new Date(schedule.lastRunAt).toLocaleString(language) })
             : t("backup.neverRun")}
         </Hint>
         <FormError>{error}</FormError>
@@ -472,11 +646,14 @@ function DangerZoneSection() {
   // czyszcząc tylko Projekty/Elementy.
   const [scopeProjects, setScopeProjects] = useState(true)
   const [scopeMaterials, setScopeMaterials] = useState(true)
+  const [scopeProcesses, setScopeProcesses] = useState(true)
   const [scopeManufacturers, setScopeManufacturers] = useState(true)
   const [scopeClients, setScopeClients] = useState(true)
+  const [scopeCompany, setScopeCompany] = useState(true)
 
   const phrase = t("storage.clearDatabasePhrase")
-  const noneSelected = !scopeProjects && !scopeMaterials && !scopeManufacturers && !scopeClients
+  const noneSelected =
+    !scopeProjects && !scopeMaterials && !scopeProcesses && !scopeManufacturers && !scopeClients && !scopeCompany
 
   function openConfirm() {
     setTypedPhrase("")
@@ -484,6 +661,7 @@ function DangerZoneSection() {
     setDone(false)
     setScopeProjects(true)
     setScopeMaterials(true)
+    setScopeProcesses(true)
     setScopeManufacturers(true)
     setScopeClients(true)
     setConfirmOpen(true)
@@ -496,8 +674,10 @@ function DangerZoneSection() {
       await api.clearDatabase({
         projects: scopeProjects,
         materials: scopeMaterials,
+        processes: scopeProcesses,
         manufacturers: scopeManufacturers,
         clients: scopeClients,
+        company: scopeCompany,
       })
       setDone(true)
     } catch (err) {
@@ -578,6 +758,15 @@ function DangerZoneSection() {
                   <label className="flex cursor-pointer items-center gap-2 text-sm">
                     <input
                       type="checkbox"
+                      checked={scopeProcesses}
+                      onChange={(e) => setScopeProcesses(e.target.checked)}
+                      className="size-3.5 shrink-0 accent-primary"
+                    />
+                    {t("storage.clearScopeProcesses")}
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
                       checked={scopeManufacturers}
                       onChange={(e) => setScopeManufacturers(e.target.checked)}
                       className="size-3.5 shrink-0 accent-primary"
@@ -592,6 +781,15 @@ function DangerZoneSection() {
                       className="size-3.5 shrink-0 accent-primary"
                     />
                     {t("storage.clearScopeClients")}
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={scopeCompany}
+                      onChange={(e) => setScopeCompany(e.target.checked)}
+                      className="size-3.5 shrink-0 accent-primary"
+                    />
+                    {t("storage.clearScopeCompany")}
                   </label>
                   {noneSelected && <Hint>{t("storage.clearScopeNoneSelected")}</Hint>}
                 </div>

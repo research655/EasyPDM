@@ -16,14 +16,19 @@ CREATE TABLE users (
     id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     username      TEXT NOT NULL UNIQUE,
     display_name  TEXT NOT NULL,
+    -- Imię i nazwisko (do tabelki rysunkowej) — wymagane przy zakładaniu konta przez API;
+    -- NULL tylko na kontach sprzed migracji 066 i na domyślnym "admin", dopóki ich nie uzupełnić.
+    first_name    TEXT,
+    last_name     TEXT,
     email         TEXT,
     password_hash TEXT NOT NULL,
     role          TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('admin', 'user'))
 );
 
--- Sesje logowania (ciasteczko httpOnly "pdm_session" trzyma losowy token z tej tabeli).
+-- Sesje logowania. Ciasteczko httpOnly "pdm_session" trzyma losowy token; tabela tylko jego
+-- skrót SHA-256 (zob. migracja 073), więc odczyt tabeli nie daje działających sesji.
 CREATE TABLE sessions (
-    token      TEXT PRIMARY KEY,
+    token_hash TEXT PRIMARY KEY,
     user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     created_at TIMESTAMPTZ DEFAULT now(),
     expires_at TIMESTAMPTZ NOT NULL
@@ -45,6 +50,20 @@ CREATE TABLE projects (
     created_at  TIMESTAMPTZ DEFAULT now(),
     is_sample   BOOLEAN NOT NULL DEFAULT false  -- projekt startowy zasiany przez EnsureSampleProjectAsync (Program.cs)
 );
+
+-- Tokeny makr CAD: osobne od sesji przeglądarki, odwoływalne, w bazie tylko skrót SHA-256
+-- (zob. migracja 071).
+CREATE TABLE macro_tokens (
+    id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id       UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash    TEXT NOT NULL UNIQUE,
+    client        TEXT NOT NULL,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_used_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at    TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX macro_tokens_user_idx ON macro_tokens (user_id);
 
 -- Przypisania użytkowników do projektów — zwykły użytkownik ("user") widzi i może
 -- przeglądać strukturę tylko przypisanych projektów; administrator zawsze widzi wszystko
@@ -110,6 +129,72 @@ CREATE TABLE materials (
     name          TEXT NOT NULL UNIQUE,
     group_name    TEXT,  -- czysto porządkowe/filtrujące, nigdy nie trafia do właściwości Części
     subgroup_name TEXT   -- jw., podrzędne wobec grupy
+);
+
+-- ============================================================
+-- Obróbki (katalog z menu "Obróbka"; elementy wykonywane zapisują wybrane obróbki w
+-- properties.processes jako {id, name, description}). Nazwa i opis są w process_texts, osobno
+-- dla każdego języka dokumentacji (tabela niżej, po project_languages). Nazwa NIE jest
+-- unikalna: ten sam proces ("Hartowanie") może mieć kilka wariantów z różnym opisem.
+-- ============================================================
+CREATE TABLE processes (
+    id              SERIAL PRIMARY KEY,
+    for_parts       BOOLEAN NOT NULL DEFAULT true,   -- czy obróbkę można wybrać w Części
+    for_assemblies  BOOLEAN NOT NULL DEFAULT false,  -- czy obróbkę można wybrać w Złożeniu
+    CHECK (for_parts OR for_assemblies)
+);
+
+-- ============================================================
+-- Języki projektu (Ustawienia -> Język -> Języki projektu): języki dokumentacji firmy,
+-- niezależne od języka interfejsu. Skrót 1-3 wielkie litery, unikalny; nazwa unikalna bez
+-- względu na wielkość liter. Dokładnie jeden jest domyślnym językiem dokumentacji.
+-- ============================================================
+CREATE TABLE project_languages (
+    id          SERIAL PRIMARY KEY,
+    name        TEXT NOT NULL,
+    code        TEXT NOT NULL UNIQUE CHECK (code ~ '^[A-Z]{1,3}$'),
+    is_default  BOOLEAN NOT NULL DEFAULT false
+);
+
+CREATE UNIQUE INDEX project_languages_name_lower_idx ON project_languages (lower(name));
+CREATE UNIQUE INDEX project_languages_one_default_idx ON project_languages (is_default) WHERE is_default;
+
+INSERT INTO project_languages (name, code, is_default) VALUES ('English', 'EN', true), ('Polish', 'PL', false);
+
+-- Języki projektu: główny (każdy projekt, domyślnie język domyślny z chwili utworzenia) oraz
+-- czy projekt jest wielojęzyczny i w jakich językach (lista zawiera też główny; jednojęzyczny
+-- ma ją pustą). Użytego języka nie da się usunąć (RESTRICT). Kolumny dokładane tutaj, bo
+-- project_languages musi już istnieć.
+CREATE FUNCTION default_project_language_id() RETURNS INTEGER
+LANGUAGE sql STABLE AS $$ SELECT id FROM project_languages WHERE is_default $$;
+
+ALTER TABLE projects ADD COLUMN main_language_id INTEGER NOT NULL
+    DEFAULT default_project_language_id() REFERENCES project_languages(id) ON DELETE RESTRICT;
+ALTER TABLE projects ADD COLUMN multilingual BOOLEAN NOT NULL DEFAULT false;
+
+CREATE TABLE project_language_links (
+    project_id   UUID    NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    language_id  INTEGER NOT NULL REFERENCES project_languages(id) ON DELETE RESTRICT,
+    PRIMARY KEY (project_id, language_id)
+);
+
+-- Podpisy w dokumentach (nagłówki CSV, pola tabelki rysunkowej) zmienione przez administratora,
+-- per język dokumentacji; brak wiersza = podpis wbudowany (zob. migracja 069, DocumentLabels.cs).
+CREATE TABLE document_labels (
+    language_id  INTEGER NOT NULL REFERENCES project_languages(id) ON DELETE CASCADE,
+    key          TEXT NOT NULL,
+    text         TEXT NOT NULL CHECK (btrim(text) <> ''),
+    PRIMARY KEY (language_id, key)
+);
+
+-- Nazwa i opis obróbki w każdym języku dokumentacji (zob. migracja 065). Katalog pokazuje
+-- wersję w domyślnym języku, a gdy jej brak -- tekst z innego języka.
+CREATE TABLE process_texts (
+    process_id   INTEGER NOT NULL REFERENCES processes(id) ON DELETE CASCADE,
+    language_id  INTEGER NOT NULL REFERENCES project_languages(id) ON DELETE CASCADE,
+    name         TEXT NOT NULL CHECK (btrim(name) <> ''),
+    description  TEXT,
+    PRIMARY KEY (process_id, language_id)
 );
 
 -- ============================================================
@@ -265,6 +350,62 @@ ALTER TABLE projects ADD COLUMN closed BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE projects ADD COLUMN lead_contact_id INTEGER REFERENCES client_contacts(id) ON DELETE SET NULL;
 CREATE INDEX idx_projects_lead_contact ON projects (lead_contact_id);
 
+-- People on the client's side involved in a project, each with their role in it, next to the
+-- project lead; from the same contacts as the lead (the client's own and its Name 2's), kept in
+-- step by the application when the project's client or Name 2 changes. One person may hold
+-- several roles (one row each), but not the same role twice (migrations 082, 083).
+CREATE TABLE project_contacts (
+    project_id  UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    contact_id  INTEGER NOT NULL REFERENCES client_contacts(id) ON DELETE CASCADE,
+    role        TEXT NOT NULL DEFAULT '',
+    added_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    id          BIGSERIAL PRIMARY KEY
+);
+CREATE INDEX idx_project_contacts_contact ON project_contacts (contact_id);
+CREATE UNIQUE INDEX uq_project_contacts_role ON project_contacts (project_id, contact_id, role);
+CREATE INDEX idx_project_contacts_project ON project_contacts (project_id);
+
+-- The company's side of a project (migration 084): its lead among EasyPDM users and the people
+-- taking part with their roles, picked from the users who can see the project and the
+-- administrators; and who works on each assembly, from that team, one of them possibly leading.
+ALTER TABLE projects ADD COLUMN lead_user_id UUID REFERENCES users(id) ON DELETE SET NULL;
+
+CREATE TABLE project_team (
+    id          BIGSERIAL PRIMARY KEY,
+    project_id  UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    user_id     UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    role        TEXT NOT NULL DEFAULT '',
+    added_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX uq_project_team_role ON project_team (project_id, user_id, role);
+CREATE INDEX idx_project_team_user ON project_team (user_id);
+
+CREATE TABLE item_assignees (
+    item_id   UUID NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    user_id   UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    is_lead   BOOLEAN NOT NULL DEFAULT false,
+    added_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (item_id, user_id)
+);
+CREATE UNIQUE INDEX uq_item_assignees_lead ON item_assignees (item_id) WHERE is_lead;
+CREATE INDEX idx_item_assignees_user ON item_assignees (user_id);
+
+-- Progress reports on an assembly by the people working on it, reviewed by the project's lead
+-- (migration 086).
+CREATE TABLE item_progress (
+    id              BIGSERIAL PRIMARY KEY,
+    item_id         UUID NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    user_id         UUID REFERENCES users(id) ON DELETE SET NULL,
+    note            TEXT NOT NULL,
+    percent         INTEGER NOT NULL CHECK (percent BETWEEN 0 AND 100),
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    review_status   TEXT CHECK (review_status IN ('accepted', 'remarks')),
+    review_comment  TEXT,
+    reviewed_by     UUID REFERENCES users(id) ON DELETE SET NULL,
+    reviewed_at     TIMESTAMPTZ
+);
+CREATE INDEX idx_item_progress_item ON item_progress (item_id, created_at);
+
 -- ============================================================
 -- Powiadomienia -- zdarzenia dotyczące elementów/projektów/konta, adresowane do
 -- konkretnego użytkownika, plus per-użytkownik wyłączenia poszczególnych typów.
@@ -283,7 +424,11 @@ CREATE TABLE notifications (
         -- Raport z biegu makra CAD (wysyłka albo pobieranie -- rozróżnia data->>'kind').
         -- Zastąpił blokujące okno w CAD-zie, które po oddaniu fokusu przeglądarce wisiało
         -- za nią niewidoczne. Zob. db/migrations/058.
-        'cad_transfer_finished'
+        'cad_transfer_finished',
+        -- Przypisanie do pracy nad złożeniem (item_assignees, migracje 084, 085).
+        'assembly_assigned',
+        -- Prowadzący ocenił wpis postępu (item_progress, migracja 086).
+        'progress_reviewed'
     )),
     -- Dane do wyrenderowania treści PO STRONIE FRONTU (i18n, 3 języki) -- ten sam
     -- wzorzec co HistoryEntry/ItemHistoryPanel: zapisujemy surowe dane (nazwy/numery
@@ -345,6 +490,9 @@ CREATE TABLE item_attachments (
     file_hash    TEXT,
     file_size    BIGINT,
     uploaded_at  TIMESTAMPTZ DEFAULT now(),
+    uploaded_by  UUID REFERENCES users(id) ON DELETE SET NULL,  -- who uploaded it (migration 072)
+    sheet_layout TEXT,  -- EasyPDM sheet a PDF came from, e.g. 'easypdm-A3' (migration 080, DrawingStamp.cs)
+    content_version TEXT,  -- version stamp the CAD client wrote into a "cad" file (migration 081, CadVersionEndpoints.cs)
     -- Opcjonalna "rola" załącznika:
     --   pdf/step — wskazuje, KTÓRY załącznik zasila stały podgląd (2D/3D) w panelu
     --     właściwości elementu (jeden na rolę, nowy zastępuje poprzedni).
@@ -362,11 +510,30 @@ CREATE TABLE item_attachments (
     -- jeden aktualny załącznik na rolę, patrz ReplaceExistingRoleAttachmentAsync). Pozwala
     -- makrom CAD odnaleźć "który załącznik odpowiada aktualnej rewizji" wprost po tej
     -- kolumnie, zamiast zgadywać po nazwie pliku (dawniejszy jedyny sposób, patrz historia
-    -- FindCurrentAttachment w EasyPDM.SolidWorks/EasyPDM.Inventor/EasyPDMDownload).
+    -- FindCurrentAttachment w EasyPDM-SolidWorks/EasyPDM.Inventor/EasyPDMDownload).
     revision_number INTEGER
 );
 
 CREATE INDEX idx_item_attachments_item ON item_attachments (item_id);
+
+-- Every CAD file version an item has had, one row per "cad" upload, kept after a later upload
+-- of the same revision replaces the attachment (migration 081). CAD clients ask through
+-- POST /api/items/cad-versions whether their local copy of a component is current, older or
+-- unknown: by content_version (a stamp the client wrote into the file, surviving re-saves) or,
+-- for files without one, by file_hash.
+CREATE TABLE item_cad_versions (
+    id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    item_id          UUID NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    attachment_id    UUID,
+    file_name        TEXT NOT NULL,
+    content_version  TEXT,
+    file_hash        TEXT,
+    revision_number  INTEGER,
+    uploaded_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    uploaded_by      UUID REFERENCES users(id) ON DELETE SET NULL
+);
+
+CREATE INDEX idx_item_cad_versions_item ON item_cad_versions (item_id);
 
 -- ============================================================
 -- Komentarze do rewizji Części/Złożenia (opcjonalne) — tworzone przy zmianie statusu
@@ -423,6 +590,20 @@ CREATE TABLE item_owner_history (
 
 CREATE INDEX idx_item_owner_history_item ON item_owner_history (item_id);
 GRANT SELECT, INSERT ON item_owner_history TO CURRENT_USER;
+
+-- Kto zmienił nazwę, właściwości i tagi elementu (migracja 077).
+CREATE TABLE item_change_history (
+    id        UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    item_id   UUID NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    change    TEXT NOT NULL CHECK (change IN ('name', 'property_set', 'property_removed', 'tag_added', 'tag_removed')),
+    prop_key  TEXT,
+    old_value TEXT,
+    new_value TEXT,
+    user_id   UUID REFERENCES users(id) ON DELETE SET NULL,
+    at        TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_item_change_history_item ON item_change_history (item_id);
+GRANT SELECT, INSERT ON item_change_history TO CURRENT_USER;
 
 -- ============================================================
 -- Załączniki PROJEKTU -- dokumenty dotyczące całego zlecenia, nie pojedynczej Części:
@@ -519,6 +700,16 @@ GRANT SELECT, INSERT, UPDATE ON backup_schedule TO CURRENT_USER;
 -- projects/materials/manufacturers/clients) -- bez tego, po ręcznym wyczyszczeniu Projektów
 -- na już zasiedlonej instancji, kolejny restart procesu widziałby pustą tabelę projects i
 -- ponownie zasiewał przykładowy projekt startowy (EnsureSampleProjectAsync w Program.cs).
+-- Dane firmy (Ustawienia -> Firma): nazwa i logo do tabelki rysunkowej — jeden wiersz, logo
+-- w bazie (wchodzi do backupu), tylko PNG/JPEG (zob. migracja 067).
+CREATE TABLE company_profile (
+    id                 BOOLEAN PRIMARY KEY DEFAULT true CHECK (id),
+    name               TEXT,
+    logo               BYTEA,
+    logo_content_type  TEXT,
+    logo_updated_at    TIMESTAMPTZ
+);
+
 CREATE TABLE system_state (
     id                     BOOLEAN PRIMARY KEY DEFAULT true CHECK (id),
     sample_project_seeded  BOOLEAN NOT NULL DEFAULT false,
@@ -528,7 +719,13 @@ CREATE TABLE system_state (
     -- zmiana działa wstecz na wszystkie elementy.
     item_number_digits     INTEGER NOT NULL DEFAULT 0 CHECK (item_number_digits BETWEEN 0 AND 10),
     -- Czy nazwa elementu wchodzi w nazwę rekordu: true = "C0005(płyta)", false = "C0005".
-    item_number_with_name  BOOLEAN NOT NULL DEFAULT true
+    item_number_with_name  BOOLEAN NOT NULL DEFAULT true,
+    -- Czy status "Wydany" może nadać tylko administrator (domyślnie każdy z dostępem).
+    release_admin_only     BOOLEAN NOT NULL DEFAULT false,
+    -- Czy katalogi (Materiały, Obróbki, Producenci, Klienci) zmienia tylko administrator.
+    catalogs_admin_only    BOOLEAN NOT NULL DEFAULT false,
+    -- Ile minut autor może jeszcze usunąć swój ostatni wpis postępu (migracja 086).
+    progress_delete_minutes INTEGER NOT NULL DEFAULT 15 CHECK (progress_delete_minutes BETWEEN 0 AND 10080)
 );
 GRANT SELECT, INSERT, UPDATE ON system_state TO CURRENT_USER;
 
@@ -549,8 +746,19 @@ CREATE TABLE saved_filters (
 GRANT SELECT, INSERT, UPDATE, DELETE ON saved_filters TO CURRENT_USER;
 
 -- ============================================================
+-- Dozwolone typy przesyłanych plików (Ustawienia -> Magazyn plików, zob. UploadPolicy.cs i
+-- migracja 079). Pusta tabela = każdy typ i rozmiar; max_size_mb NULL = bez limitu.
+-- ============================================================
+CREATE TABLE upload_rules (
+    extension    TEXT PRIMARY KEY CHECK (extension ~ '^\.[a-z0-9][a-z0-9_-]{0,15}$'),
+    max_size_mb  INTEGER CHECK (max_size_mb IS NULL OR max_size_mb > 0)
+);
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON upload_rules TO CURRENT_USER;
+
+-- ============================================================
 -- sparkCAD part numbers (V1): PRT/SUB/ASY/CBL/WIR-####, one counter per kind, each number issued
--- and used once. Same SQL as db/migrations/060_part_numbers.sql (see the notes there).
+-- and used once. Same SQL as db/migrations/087_part_numbers.sql (see the notes there).
 -- ============================================================
 -- One counter per kind. last_number is the highest number already handed out; it only grows,
 -- and the CHECK keeps it inside four digits, so a fifth digit can never be issued.
@@ -659,4 +867,7 @@ INSERT INTO schema_migrations (filename) VALUES
     ('040_manufacturer_product_types.sql'), ('041_manufacturer_product_subtypes.sql'),
     ('042_status_anulowana.sql'), ('043_client_name2.sql'),
     ('044_client_name2_own_properties.sql'), ('045_client_name2_files.sql'),
-    ('046_attachment_drawing_role.sql');
+    ('046_attachment_drawing_role.sql'),
+    -- Zakładały kolumnę processes.name, której ten schemat już nie ma (065 przeniosła nazwy
+    -- do process_texts) -- ich efekt jest tu w całości, więc nie wykonują się na świeżej bazie.
+    ('061_processes.sql'), ('062_process_names_not_unique.sql'), ('065_process_texts.sql');

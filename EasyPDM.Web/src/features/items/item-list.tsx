@@ -15,7 +15,7 @@ import {
   type DatabaseFilters,
   type KindFilter,
 } from "@/features/items/database-filters"
-import { DocumentationDialog } from "@/features/items/documentation-dialog"
+import { DocumentationDialog, ItemDocumentationDialog } from "@/features/items/documentation-dialog"
 import { ItemDetailPanel } from "@/features/items/item-detail-panel"
 import { ItemRow } from "@/features/items/item-row"
 import { PartKindSelect } from "@/features/items/part-kind-select"
@@ -27,21 +27,24 @@ import { ProductTypeFilterSelect } from "@/features/manufacturers/product-type-f
 import { ProjectDetailPanel } from "@/features/projects/project-detail-panel"
 import { ProjectRow } from "@/features/projects/project-row"
 import { useResizableWidth } from "@/hooks/use-resizable-width"
+import { ITEMS_LIMIT } from "@/features/items/use-items"
 import { useLanguage } from "@/i18n/use-language"
 
 type Selection = { kind: "item"; id: string } | { kind: "project"; id: string }
 
 function ItemList({
   items,
+  truncated = false,
   loading,
   error,
   projects,
   search,
-  tag,
+  tags,
   onSearchChange,
-  onTagChange,
+  onTagsChange,
   isAdmin,
   onItemsRefetch,
+  allTags,
   onTagsRefetch,
   onProjectsRefetch,
   onNavigateToProject,
@@ -49,15 +52,19 @@ function ItemList({
   onPendingSelectedItemIdConsumed,
 }: {
   items: Item[]
+  // Serwer zwrócił tylko pierwsze ITEMS_LIMIT pasujących — pokazujemy prośbę o zawężenie.
+  truncated?: boolean
   loading: boolean
   error: boolean
   projects: Project[]
   search: string
-  tag: string
+  tags: string[]
   onSearchChange: (value: string) => void
-  onTagChange: (value: string) => void
+  onTagsChange: (value: string[]) => void
   isAdmin: boolean
   onItemsRefetch: () => void | Promise<void>
+  // Every tag in use, suggested when adding a tag to an item.
+  allTags: string[]
   onTagsRefetch: () => void | Promise<void>
   onProjectsRefetch: () => void | Promise<void>
   onNavigateToProject: (projectId: string) => void
@@ -177,7 +184,7 @@ function ItemList({
   // i manufacturer, które ten sam zapis chce ustawić na coś innego niż "wszystkie").
   function applyFilters(f: DatabaseFilters) {
     onSearchChange(f.search)
-    onTagChange(f.tag)
+    onTagsChange(f.tags)
     setRecordType(f.recordType)
     setPartKind(f.partKind)
     setManufacturer(f.manufacturer)
@@ -189,7 +196,7 @@ function ItemList({
 
   const hasActiveFilters =
     !!search ||
-    !!tag ||
+    tags.length > 0 ||
     recordType !== "all" ||
     partKind !== "all" ||
     !!manufacturer ||
@@ -361,7 +368,7 @@ function ItemList({
         )}
         <ClientFilterSelect projects={projects} value={client} onChange={setClient} />
         <SavedFiltersBar
-          currentFilters={{ search, tag, recordType, partKind, manufacturer, productType, productSubtype, client }}
+          currentFilters={{ search, tags, recordType, partKind, manufacturer, productType, productSubtype, client }}
           onApply={applyFilters}
         />
         <Button
@@ -375,6 +382,8 @@ function ItemList({
           {t("filter.clearAll")}
         </Button>
       </div>
+
+      {truncated && <Hint>{t("database.truncatedHint", { limit: String(ITEMS_LIMIT) })}</Hint>}
 
       {/* Belka zawsze widoczna (nie tylko po zaznaczeniu czegoś) — zmieniają się jedynie
           przyciski w środku, żeby układ się nie "przeskakiwał" przy zaznaczaniu/odznaczaniu.
@@ -427,14 +436,13 @@ function ItemList({
               </Button>
             )}
             {(selectedItem.itemType === "part" || selectedItem.itemType === "assembly") && (
-              <DocumentationDialog
+              <ItemDocumentationDialog
+                item={selectedItem}
                 trigger={
                   <Button size="sm" variant="outline">
                     {t("documentation.button")}
                   </Button>
                 }
-                fetchExtensions={() => api.getItemDocumentationExtensions(selectedItem.id)}
-                buildDownloadUrl={(extensions) => api.itemDocumentationUrl(selectedItem.id, extensions)}
               />
             )}
             {isAdmin && (
@@ -493,15 +501,21 @@ function ItemList({
 
           <ResizeHandle onMouseDown={startResize} />
 
-          <div className="min-h-0 min-w-0 flex-1 overflow-y-auto rounded-xl bg-card p-4 ring-1 ring-foreground/10">
+          <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
             {selectedItem ? (
               <ItemDetailPanel
                 key={selectedItem.id}
                 item={selectedItem}
                 projectName={projects.find((p) => p.id === selectedItem.projectId)?.name}
+                documentationLanguageId={projects.find((p) => p.id === selectedItem.projectId)?.mainLanguageId}
+                documentationLanguageIds={(() => {
+                  const project = projects.find((p) => p.id === selectedItem.projectId)
+                  return project?.multilingual ? project.languageIds : undefined
+                })()}
                 childEntries={selectedItemChildren}
                 onSelectChild={handleSelectChild}
                 onItemsRefetch={refetchItemsAndExternal}
+                allTags={allTags}
                 onTagsRefetch={onTagsRefetch}
                 // Akcje (duplikuj/dokumentacja/usuń całkowicie) renderowane w belce nad
                 // listą zamiast tutaj — zob. hideActions.
@@ -520,7 +534,9 @@ function ItemList({
                 hideActions
               />
             ) : (
-              <Hint>{t("database.selectItemHint")}</Hint>
+              <div className="rounded-xl bg-card p-4 ring-1 ring-foreground/10">
+                <Hint>{t("database.selectItemHint")}</Hint>
+              </div>
             )}
           </div>
         </div>

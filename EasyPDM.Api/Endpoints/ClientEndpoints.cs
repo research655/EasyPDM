@@ -10,7 +10,7 @@ using Npgsql;
 // (otwarty, globalny katalog dostępny każdemu zalogowanemu użytkownikowi).
 static class ClientEndpoints
 {
-    public static void MapClientEndpoints(this WebApplication app, string connectionString, StorageSettings storage)
+    public static void MapClientEndpoints(this WebApplication app, string connectionString, StorageSettings storage, UploadPolicy uploads)
     {
         // GET /api/clients?search=... — lista do wyszukiwarki po lewej stronie (pokazuje
         // Nazwę razem z KAŻDĄ Nazwą 2 jako osobny wiersz, więc musi nieść same nazwy 2, nie
@@ -168,7 +168,7 @@ static class ClientEndpoints
         app.MapPost("/api/clients", async (ClientRequest body) =>
         {
             if (string.IsNullOrWhiteSpace(body.Name))
-                return Results.BadRequest("Nazwa klienta nie może być pusta.");
+                return Results.BadRequest("The client name cannot be empty.");
 
             await using var conn = new NpgsqlConnection(connectionString);
             await conn.OpenAsync();
@@ -184,7 +184,7 @@ static class ClientEndpoints
             }
             catch (PostgresException ex) when (ex.SqlState == "23505")
             {
-                return Results.Conflict("Klient o tej nazwie już istnieje.");
+                return Results.Conflict("A client with this name already exists.");
             }
         });
 
@@ -192,7 +192,7 @@ static class ClientEndpoints
         app.MapPatch("/api/clients/{id:int}", async (int id, ClientRequest body) =>
         {
             if (string.IsNullOrWhiteSpace(body.Name))
-                return Results.BadRequest("Nazwa klienta nie może być pusta.");
+                return Results.BadRequest("The client name cannot be empty.");
 
             await using var conn = new NpgsqlConnection(connectionString);
             await conn.OpenAsync();
@@ -209,7 +209,7 @@ static class ClientEndpoints
             }
             catch (PostgresException ex) when (ex.SqlState == "23505")
             {
-                return Results.Conflict("Klient o tej nazwie już istnieje.");
+                return Results.Conflict("A client with this name already exists.");
             }
         });
 
@@ -256,7 +256,7 @@ static class ClientEndpoints
             {
                 checkCmd.Parameters.AddWithValue("id", id);
                 if (await checkCmd.ExecuteScalarAsync() is null)
-                    return Results.NotFound("Klient nie istnieje.");
+                    return Results.NotFound("The client does not exist.");
             }
 
             const string sql = """
@@ -310,7 +310,7 @@ static class ClientEndpoints
         app.MapPost("/api/clients/{id:int}/name2", async (int id, Name2Request body) =>
         {
             if (string.IsNullOrWhiteSpace(body.Name2))
-                return Results.BadRequest("Nazwa 2 nie może być pusta.");
+                return Results.BadRequest("Name 2 cannot be empty.");
 
             await using var conn = new NpgsqlConnection(connectionString);
             await conn.OpenAsync();
@@ -319,7 +319,7 @@ static class ClientEndpoints
             {
                 checkCmd.Parameters.AddWithValue("id", id);
                 if (await checkCmd.ExecuteScalarAsync() is null)
-                    return Results.NotFound("Klient nie istnieje.");
+                    return Results.NotFound("The client does not exist.");
             }
 
             await using var cmd = new NpgsqlCommand(
@@ -334,7 +334,7 @@ static class ClientEndpoints
             }
             catch (PostgresException ex) when (ex.SqlState == "23505")
             {
-                return Results.Conflict("Ten klient ma już taką nazwę 2.");
+                return Results.Conflict("This client already has this Name 2.");
             }
         });
 
@@ -343,7 +343,7 @@ static class ClientEndpoints
         // osobno panel po stronie frontu przez GET /api/clients/{id}, żeby dało się je
         // pokazać w osobnej, wyraźnie podpisanej, tylko-do-odczytu sekcji zamiast mieszać
         // je z własnymi kontaktami tej Nazwy 2).
-        app.MapGet("/api/clients/{id:int}/name2/{name2Id:int}", async (int id, int name2Id) =>
+        app.MapGet("/api/clients/{id:int}/name2/{name2Id:int}", async (int id, int name2Id, HttpContext ctx) =>
         {
             await using var conn = new NpgsqlConnection(connectionString);
             await conn.OpenAsync();
@@ -378,14 +378,38 @@ static class ClientEndpoints
                     contacts.Add(ReadContact(reader));
             }
 
-            return Results.Ok(new { id = name2Id, name2, location, contacts });
+            // Projects whose second name is this one (projects.client_name2_id), filtered like those
+            // of GET /api/clients/{id}: an ordinary user sees only projects they have access to.
+            var user = (CurrentUser)ctx.Items["CurrentUser"]!;
+            const string projectsSql = """
+                SELECT id, name
+                FROM projects
+                WHERE client_id = @clientId AND client_name2_id = @name2Id
+                  AND (@isAdmin OR EXISTS (
+                      SELECT 1 FROM project_users pu WHERE pu.project_id = projects.id AND pu.user_id = @userId
+                  ))
+                ORDER BY name;
+                """;
+            var projects = new List<object>();
+            await using (var projectsCmd = new NpgsqlCommand(projectsSql, conn))
+            {
+                projectsCmd.Parameters.AddWithValue("clientId", id);
+                projectsCmd.Parameters.AddWithValue("name2Id", name2Id);
+                projectsCmd.Parameters.AddWithValue("isAdmin", user.Role == "admin");
+                projectsCmd.Parameters.AddWithValue("userId", user.Id);
+                await using var reader = await projectsCmd.ExecuteReaderAsync();
+                while (await reader.ReadAsync())
+                    projects.Add(new { id = reader.GetGuid(0), name = reader.GetString(1) });
+            }
+
+            return Results.Ok(new { id = name2Id, name2, location, contacts, projects });
         });
 
         // PATCH /api/clients/{id}/name2/{name2Id}   body: { "name2": "...", "location": "..." }
         app.MapPatch("/api/clients/{id:int}/name2/{name2Id:int}", async (int id, int name2Id, Name2Request body) =>
         {
             if (string.IsNullOrWhiteSpace(body.Name2))
-                return Results.BadRequest("Nazwa 2 nie może być pusta.");
+                return Results.BadRequest("Name 2 cannot be empty.");
 
             await using var conn = new NpgsqlConnection(connectionString);
             await conn.OpenAsync();
@@ -404,7 +428,7 @@ static class ClientEndpoints
             }
             catch (PostgresException ex) when (ex.SqlState == "23505")
             {
-                return Results.Conflict("Ten klient ma już taką nazwę 2.");
+                return Results.Conflict("This client already has this Name 2.");
             }
         });
 
@@ -419,7 +443,7 @@ static class ClientEndpoints
             await conn.OpenAsync();
 
             if (!await Name2ExistsAsync(conn, id, name2Id))
-                return Results.NotFound("Nazwa 2 nie istnieje.");
+                return Results.NotFound("Name 2 does not exist.");
 
             const string sql = """
                 INSERT INTO client_contacts (client_id, name2_id, first_name, last_name, phone, position, email, address)
@@ -539,7 +563,7 @@ static class ClientEndpoints
         app.MapPost("/api/clients/{id:int}/nodes/folder", async (int id, CreateFolderRequest body) =>
         {
             if (string.IsNullOrWhiteSpace(body.Name))
-                return Results.BadRequest("Nazwa folderu nie może być pusta.");
+                return Results.BadRequest("The folder name cannot be empty.");
 
             await using var conn = new NpgsqlConnection(connectionString);
             await conn.OpenAsync();
@@ -566,12 +590,14 @@ static class ClientEndpoints
         app.MapPost("/api/clients/{id:int}/nodes/file", async (int id, HttpRequest request) =>
         {
             if (!request.HasFormContentType)
-                return Results.BadRequest("Oczekiwano danych multipart/form-data.");
+                return Results.BadRequest("Expected multipart/form-data.");
 
             var form = await request.ReadFormAsync();
             var file = form.Files.GetFile("file");
             if (file is null || file.Length == 0)
-                return Results.BadRequest("Brak pliku w polu 'file'.");
+                return Results.BadRequest("No file in the 'file' field.");
+            if (uploads.Check(file) is { } refused)
+                return refused;
 
             Guid? parentId = null;
             var parentIdRaw = form["parentId"].ToString();
@@ -638,7 +664,7 @@ static class ClientEndpoints
         app.MapPatch("/api/clients/{id:int}/nodes/{nodeId:guid}", async (int id, Guid nodeId, RenameNodeRequest body) =>
         {
             if (string.IsNullOrWhiteSpace(body.Name))
-                return Results.BadRequest("Nazwa nie może być pusta.");
+                return Results.BadRequest("The name cannot be empty.");
 
             await using var conn = new NpgsqlConnection(connectionString);
             await conn.OpenAsync();
@@ -720,7 +746,7 @@ static class ClientEndpoints
             }
 
             if (!File.Exists(path))
-                return Results.NotFound("Plik zniknął z magazynu na dysku serwera.");
+                return Results.NotFound("The file is missing from the server's storage.");
 
             return Results.File(path, "application/octet-stream", fileName);
         });
@@ -802,7 +828,7 @@ static class ClientEndpoints
         app.MapPost("/api/clients/{id:int}/name2/{name2Id:int}/nodes/folder", async (int id, int name2Id, CreateFolderRequest body) =>
         {
             if (string.IsNullOrWhiteSpace(body.Name))
-                return Results.BadRequest("Nazwa folderu nie może być pusta.");
+                return Results.BadRequest("The folder name cannot be empty.");
 
             await using var conn = new NpgsqlConnection(connectionString);
             await conn.OpenAsync();
@@ -830,12 +856,14 @@ static class ClientEndpoints
         app.MapPost("/api/clients/{id:int}/name2/{name2Id:int}/nodes/file", async (int id, int name2Id, HttpRequest request) =>
         {
             if (!request.HasFormContentType)
-                return Results.BadRequest("Oczekiwano danych multipart/form-data.");
+                return Results.BadRequest("Expected multipart/form-data.");
 
             var form = await request.ReadFormAsync();
             var file = form.Files.GetFile("file");
             if (file is null || file.Length == 0)
-                return Results.BadRequest("Brak pliku w polu 'file'.");
+                return Results.BadRequest("No file in the 'file' field.");
+            if (uploads.Check(file) is { } refused)
+                return refused;
 
             Guid? parentId = null;
             var parentIdRaw = form["parentId"].ToString();
@@ -903,7 +931,7 @@ static class ClientEndpoints
             async (int id, int name2Id, Guid nodeId, RenameNodeRequest body) =>
         {
             if (string.IsNullOrWhiteSpace(body.Name))
-                return Results.BadRequest("Nazwa nie może być pusta.");
+                return Results.BadRequest("The name cannot be empty.");
 
             await using var conn = new NpgsqlConnection(connectionString);
             await conn.OpenAsync();
@@ -993,7 +1021,7 @@ static class ClientEndpoints
             }
 
             if (!File.Exists(path))
-                return Results.NotFound("Plik zniknął z magazynu na dysku serwera.");
+                return Results.NotFound("The file is missing from the server's storage.");
 
             return Results.File(path, "application/octet-stream", fileName);
         });

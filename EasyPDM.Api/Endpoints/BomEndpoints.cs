@@ -55,34 +55,7 @@ static class BomEndpoints
             if (!await ItemExistsAsync(conn, id))
                 return Results.NotFound();
 
-            var rows = await FetchBomRowsAsync(conn, id);
-
-            var csv = new StringBuilder();
-            csv.Append("L.p.;Nazwa;Ilość;Materiał;Norma;Producent;Numer zamówieniowy 1;Numer zamówieniowy 2\r\n");
-            foreach (var row in rows)
-            {
-                var props = JsonDocument.Parse(row.PropertiesJson).RootElement;
-                var name = row.ItemNumber is not null
-                    ? ItemNumbering.RecordName(row.ItemNumber, row.ItemNumberPrefix,
-                        row.ItemNumberDigits, row.ItemNumberWithName, row.FileName)
-                    : row.FileName;
-                csv.Append(string.Join(';', new[]
-                {
-                    CsvField(string.Join('.', row.Path)),
-                    CsvField(name),
-                    CsvField(row.Quantity.ToString(CultureInfo.InvariantCulture)),
-                    CsvField(PropertyOrEmpty(props, "material")),
-                    CsvField(PropertyOrEmpty(props, "norm")),
-                    CsvField(PropertyOrEmpty(props, "manufacturer")),
-                    CsvField(PropertyOrEmpty(props, "orderNumber")),
-                    CsvField(PropertyOrEmpty(props, "orderNumber2")),
-                }));
-                csv.Append("\r\n");
-            }
-
-            var itemLabel = await GetItemLabel(conn, id);
-            var fileName = $"BOM_{itemLabel}.csv".Replace("\"", "");
-            var bytes = new byte[] { 0xEF, 0xBB, 0xBF }.Concat(Encoding.UTF8.GetBytes(csv.ToString())).ToArray();
+            var (fileName, bytes) = await BomCsvAsync(conn, id);
             return Results.File(bytes, "text/csv; charset=utf-8", fileName);
         });
 
@@ -167,48 +140,93 @@ static class BomEndpoints
             if (!await ItemExistsAsync(conn, id))
                 return Results.NotFound();
 
-            var rows = await FetchBomRowsAsync(conn, id);
-            var aggregated = rows
-                .GroupBy(r => r.ChildId)
-                .Select(g => new
-                {
-                    g.First().ItemNumber,
-                    g.First().ItemNumberPrefix,
-                    g.First().ItemNumberDigits,
-                    g.First().ItemNumberWithName,
-                    g.First().FileName,
-                    g.First().PropertiesJson,
-                    TotalQuantity = g.Sum(r => r.ExtendedQuantity)
-                })
-                .OrderBy(a => a.ItemNumber ?? int.MaxValue);
-
-            var csv = new StringBuilder();
-            csv.Append("Nazwa;Ilość łącznie;Materiał;Norma;Producent;Numer zamówieniowy 1;Numer zamówieniowy 2\r\n");
-            foreach (var row in aggregated)
-            {
-                var props = JsonDocument.Parse(row.PropertiesJson).RootElement;
-                var name = row.ItemNumber is not null
-                    ? ItemNumbering.RecordName(row.ItemNumber, row.ItemNumberPrefix,
-                        row.ItemNumberDigits, row.ItemNumberWithName, row.FileName)
-                    : row.FileName;
-                csv.Append(string.Join(';', new[]
-                {
-                    CsvField(name),
-                    CsvField(row.TotalQuantity.ToString(CultureInfo.InvariantCulture)),
-                    CsvField(PropertyOrEmpty(props, "material")),
-                    CsvField(PropertyOrEmpty(props, "norm")),
-                    CsvField(PropertyOrEmpty(props, "manufacturer")),
-                    CsvField(PropertyOrEmpty(props, "orderNumber")),
-                    CsvField(PropertyOrEmpty(props, "orderNumber2")),
-                }));
-                csv.Append("\r\n");
-            }
-
-            var itemLabel = await GetItemLabel(conn, id);
-            var fileName = $"BOM_zsumowany_{itemLabel}.csv".Replace("\"", "");
-            var bytes = new byte[] { 0xEF, 0xBB, 0xBF }.Concat(Encoding.UTF8.GetBytes(csv.ToString())).ToArray();
+            var (fileName, bytes) = await AggregatedBomCsvAsync(conn, id);
             return Results.File(bytes, "text/csv; charset=utf-8", fileName);
         });
+    }
+
+    // The full nested BOM as CSV (GET /bom/csv), also packed into the documentation ZIP.
+    internal static async Task<(string FileName, byte[] Bytes)> BomCsvAsync(NpgsqlConnection conn, Guid id)
+    {
+        var rows = await FetchBomRowsAsync(conn, id);
+
+        var (languageId, _) = await DocumentationLanguageAsync(conn, id);
+        var csv = new StringBuilder();
+        csv.Append(await CsvHeaderLineAsync(conn, languageId, aggregated: false));
+        foreach (var row in rows)
+        {
+            var props = JsonDocument.Parse(row.PropertiesJson).RootElement;
+            var name = row.ItemNumber is not null
+                ? ItemNumbering.RecordName(row.ItemNumber, row.ItemNumberPrefix,
+                    row.ItemNumberDigits, row.ItemNumberWithName, row.FileName)
+                : row.FileName;
+            csv.Append(string.Join(';', new[]
+            {
+                CsvField(string.Join('.', row.Path)),
+                CsvField(name),
+                CsvField(row.Quantity.ToString(CultureInfo.InvariantCulture)),
+                CsvField(PropertyOrEmpty(props, "material")),
+                CsvField(PropertyOrEmpty(props, "norm")),
+                CsvField(PropertyOrEmpty(props, "manufacturer")),
+                CsvField(PropertyOrEmpty(props, "orderNumber")),
+                CsvField(PropertyOrEmpty(props, "orderNumber2")),
+                CsvField(ProcessesOrEmpty(props, languageId)),
+            }));
+            csv.Append("\r\n");
+        }
+
+        var itemLabel = await GetItemLabel(conn, id);
+        var fileName = $"BOM_{itemLabel}.csv".Replace("\"", "");
+        var bytes = new byte[] { 0xEF, 0xBB, 0xBF }.Concat(Encoding.UTF8.GetBytes(csv.ToString())).ToArray();
+        return (fileName, bytes);
+    }
+
+    // The aggregated BOM as CSV (GET /bom/aggregated-csv), also packed into the documentation ZIP.
+    internal static async Task<(string FileName, byte[] Bytes)> AggregatedBomCsvAsync(NpgsqlConnection conn, Guid id)
+    {
+        var rows = await FetchBomRowsAsync(conn, id);
+        var aggregated = rows
+            .GroupBy(r => r.ChildId)
+            .Select(g => new
+            {
+                g.First().ItemNumber,
+                g.First().ItemNumberPrefix,
+                g.First().ItemNumberDigits,
+                g.First().ItemNumberWithName,
+                g.First().FileName,
+                g.First().PropertiesJson,
+                TotalQuantity = g.Sum(r => r.ExtendedQuantity)
+            })
+            .OrderBy(a => a.ItemNumber ?? int.MaxValue);
+
+        var (languageId, _) = await DocumentationLanguageAsync(conn, id);
+        var csv = new StringBuilder();
+        csv.Append(await CsvHeaderLineAsync(conn, languageId, aggregated: true));
+        foreach (var row in aggregated)
+        {
+            var props = JsonDocument.Parse(row.PropertiesJson).RootElement;
+            var name = row.ItemNumber is not null
+                ? ItemNumbering.RecordName(row.ItemNumber, row.ItemNumberPrefix,
+                    row.ItemNumberDigits, row.ItemNumberWithName, row.FileName)
+                : row.FileName;
+            csv.Append(string.Join(';', new[]
+            {
+                CsvField(name),
+                CsvField(row.TotalQuantity.ToString(CultureInfo.InvariantCulture)),
+                CsvField(PropertyOrEmpty(props, "material")),
+                CsvField(PropertyOrEmpty(props, "norm")),
+                CsvField(PropertyOrEmpty(props, "manufacturer")),
+                CsvField(PropertyOrEmpty(props, "orderNumber")),
+                CsvField(PropertyOrEmpty(props, "orderNumber2")),
+                CsvField(ProcessesOrEmpty(props, languageId)),
+            }));
+            csv.Append("\r\n");
+        }
+
+        var itemLabel = await GetItemLabel(conn, id);
+        var fileName = $"BOM_zsumowany_{itemLabel}.csv".Replace("\"", "");
+        var bytes = new byte[] { 0xEF, 0xBB, 0xBF }.Concat(Encoding.UTF8.GetBytes(csv.ToString())).ToArray();
+        return (fileName, bytes);
     }
 
     // Odczyt BOM-u (te trzy endpointy) jest świadomie otwarty dla KAŻDEGO zalogowanego
@@ -236,6 +254,74 @@ static class BomEndpoints
         var digits = reader.IsDBNull(3) ? (int?)null : reader.GetInt32(3);
         var withName = reader.IsDBNull(4) ? (bool?)null : reader.GetBoolean(4);
         return ItemNumbering.RecordName(number, prefix, digits, withName, fileName);
+    }
+
+    // Obróbki elementu wykonywanego (properties.processes) w jednej komórce, po przecinku:
+    // "Hartowanie (50 HRC), Malowanie". Opis idzie w nawiasie, bo ta sama nazwa bywa kilka
+    // razy z różną specyfikacją. Wpis to {id, name, description}; zwykły napis (zapis sprzed
+    // wprowadzenia wariantów) też jest przyjmowany. Kolumna stoi na końcu, żeby nie przesuwać
+    // kolumn, na których ktoś mógł już oprzeć swój arkusz.
+    // Język eksportu CSV: główny język projektu elementu, od którego liczony jest BOM; element
+    // bez projektu -- domyślny język dokumentacji. Id wybiera wersję językową obróbek, a skrót
+    // -- nagłówki kolumn.
+    private static async Task<(int? Id, string? Code)> DocumentationLanguageAsync(NpgsqlConnection conn, Guid id)
+    {
+        await using var cmd = new NpgsqlCommand("""
+            SELECT l.id, l.code
+            FROM items i
+            LEFT JOIN projects p ON p.id = i.project_id
+            JOIN project_languages l ON l.id = COALESCE(p.main_language_id, default_project_language_id())
+            WHERE i.id = @id;
+            """, conn);
+        cmd.Parameters.AddWithValue("id", id);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        return await reader.ReadAsync() ? (reader.GetInt32(0), reader.GetString(1)) : (null, null);
+    }
+
+    // Nagłówki kolumn CSV w języku projektu, z podpisów w dokumentach (Ustawienia -> Język,
+    // zob. DocumentLabels). Kolejność i liczba kolumn są te same w każdym języku.
+    private static async Task<string> CsvHeaderLineAsync(NpgsqlConnection conn, int? languageId, bool aggregated)
+    {
+        var l = await DocumentLabels.ResolveAsync(conn, languageId);
+        // Pełny BOM: L.p., Nazwa, Ilość, ...; zsumowany: Nazwa, Ilość łącznie, ... (bez L.p.).
+        string[] first = aggregated ? [l["csv.name"], l["csv.totalQuantity"]] : [l["csv.no"], l["csv.name"], l["csv.quantity"]];
+        string[] rest = [l["csv.material"], l["csv.standard"], l["csv.manufacturer"], l["csv.orderNumber1"], l["csv.orderNumber2"], l["csv.processes"]];
+        return string.Join(";", first.Concat(rest).Select(CsvField)) + "\r\n";
+    }
+
+    // Nazwa i opis obróbki: z kopii tłumaczeń zapisanej w elemencie (texts), w podanym języku;
+    // bez tłumaczenia na ten język albo przy starszym wpisie bez kopii -- name/description.
+    private static string ProcessesOrEmpty(JsonElement properties, int? languageId)
+    {
+        if (!properties.TryGetProperty("processes", out var value) || value.ValueKind != JsonValueKind.Array)
+            return "";
+        var labels = new List<string>();
+        foreach (var entry in value.EnumerateArray())
+        {
+            if (entry.ValueKind == JsonValueKind.String)
+                labels.Add(entry.GetString() ?? "");
+            else if (entry.ValueKind == JsonValueKind.Object)
+            {
+                var source = entry;
+                if (languageId is not null && entry.TryGetProperty("texts", out var texts) && texts.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var text in texts.EnumerateArray())
+                    {
+                        if (text.ValueKind == JsonValueKind.Object
+                            && text.TryGetProperty("languageId", out var lang) && lang.ValueKind == JsonValueKind.Number
+                            && lang.GetInt32() == languageId)
+                        {
+                            source = text;
+                            break;
+                        }
+                    }
+                }
+                var name = PropertyOrEmpty(source, "name");
+                var description = PropertyOrEmpty(source, "description");
+                labels.Add(string.IsNullOrWhiteSpace(description) ? name : $"{name} ({description.ReplaceLineEndings(" ")})");
+            }
+        }
+        return string.Join(", ", labels.Where(l => l.Length > 0));
     }
 
     private static string PropertyOrEmpty(JsonElement properties, string key) =>

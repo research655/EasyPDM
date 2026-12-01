@@ -20,6 +20,8 @@ import {
   isLocked,
   itemDisplayLabel,
   itemTypeLabelKey,
+  processLabel,
+  readProcessRefs,
   revisionLabel,
   type BomEntry,
   type ClientVerificationSummary,
@@ -31,6 +33,7 @@ import { FormError } from "@/components/ui/form-error"
 import { Hint } from "@/components/ui/hint"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { PANEL_CARD } from "@/components/ui/panel-card"
 import { SectionLabel } from "@/components/ui/section-label"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { TagPill } from "@/components/ui/tag-pill"
@@ -38,7 +41,7 @@ import { AddNodeDialog } from "@/features/items/add-node-dialog"
 import { AddTagRow } from "@/features/tags/add-tag-row"
 import { AttachmentsPanel } from "@/features/items/attachments-panel"
 import { useAuth } from "@/features/auth/use-auth"
-import { DocumentationDialog } from "@/features/items/documentation-dialog"
+import { ItemDocumentationDialog } from "@/features/items/documentation-dialog"
 import { ItemHistoryPanel } from "@/features/items/item-history-panel"
 import { UsedInPanel } from "@/features/items/used-in-panel"
 import { OwnerControl } from "@/features/items/owner-control"
@@ -47,12 +50,24 @@ import { PropertyEditor } from "@/features/items/property-editor"
 import { StatusControl } from "@/features/items/status-control"
 import { ItemPreviewBox } from "@/features/preview/item-preview-box"
 import { PreviewDialog } from "@/features/preview/preview-dialog"
+import { AssemblyAssigneesCard } from "@/features/items/assembly-assignees-card"
+import { DocumentationLanguageProvider } from "@/features/project-languages/documentation-language"
+import { useDocumentationLanguageId } from "@/features/project-languages/use-documentation-language-id"
 import { useLanguage } from "@/i18n/use-language"
 import { useOptimisticOrder } from "@/lib/optimistic-order"
 import { previewKindOf } from "@/lib/file-preview"
 
+
 // W BOM-ie nie każda Część ma Materiał/Producenta/Numery zamówieniowe (zależy od "rodzaju") —
 // brakującą wartość pokazujemy jako "-", zamiast pustej komórki.
+// Obróbki (properties.processes) w kolumnie BOM-u po przecinku, z opisem w nawiasie — ta sama
+// nazwa bywa kilka razy z różną specyfikacją.
+// W głównym języku projektu (zob. DocumentationLanguageProvider), z kopii tłumaczeń w elemencie.
+function bomProcessesOrDash(properties: Record<string, unknown>, languageId: number | undefined): string {
+  const refs = readProcessRefs(properties.processes)
+  return refs.length > 0 ? refs.map((ref) => processLabel(ref, languageId)).join(", ") : "-"
+}
+
 function bomPropertyOrDash(properties: Record<string, unknown>, key: string): string {
   const value = properties[key]
   return typeof value === "string" && value.trim() ? value : "-"
@@ -74,6 +89,13 @@ const ASSEMBLY_MANAGED_PROPERTY_KEYS = new Set([
   // Masa ma własne pole w PartPropertyForm (wspólne dla wszystkich rodzajów) — bez tego
   // wpisu pokazałaby się dwa razy: jako pole i jako surowy klucz w edytorze niżej.
   "mass",
+  // Dodatkowe informacje — własne pole przy każdym rodzaju Złożenia, jak przy Części.
+  "notes",
+  // Tłumaczenia nazwy — własne okno przy polu nazwy.
+  "nameTexts",
+  // Obróbki — własne pole przy Złożeniu "Wykonywanym"; bez tego wpisu samo wybranie obróbki
+  // wywoływało edytor surowych właściwości z listą obiektów jako wartością.
+  "processes",
 ])
 
 function propertyEditorEntries(item: Item): Record<string, unknown> {
@@ -139,6 +161,7 @@ function ItemDetailPanel({
   childEntries = [],
   onSelectChild,
   onItemsRefetch,
+  allTags,
   onTagsRefetch,
   onRemoveFromStructure,
   onDeleteCompletely,
@@ -146,6 +169,8 @@ function ItemDetailPanel({
   duplicateParentId,
   hideActions = false,
   clientVerification = null,
+  documentationLanguageId,
+  documentationLanguageIds,
 }: {
   item: Item
   projectName?: string
@@ -160,6 +185,8 @@ function ItemDetailPanel({
   // "rodzic istnieje, ale nieznany tutaj" — z undefined "Usuń ze struktury" się nie pokazuje.
   onSelectChild?: (id: string, parentId: string | null | undefined) => void
   onItemsRefetch: () => void | Promise<void>
+  // Every tag in use: suggested in the add-tag field, without the ones this item has.
+  allTags: string[]
   onTagsRefetch: () => void | Promise<void>
   onRemoveFromStructure?: () => void | Promise<void>
   onDeleteCompletely?: () => void | Promise<void>
@@ -177,8 +204,13 @@ function ItemDetailPanel({
   // wyłącznie z widoku projektu -- w "Całej bazie" nie ma kontekstu projektu, więc ta sekcja
   // się tam nie pokazuje (null), zgodnie z zasadą, że weryfikacja nie idzie za elementem.
   clientVerification?: ClientVerificationSummary | null
+  // Główny język projektu, w którego kontekście element jest oglądany — w nim pokazują się
+  // obróbki (zob. DocumentationLanguageProvider). Brak = domyślny język dokumentacji.
+  documentationLanguageId?: number
+  // Języki projektu wielojęzycznego — na nie tłumaczy się nazwę; brak = wszystkie języki.
+  documentationLanguageIds?: number[]
 }) {
-  const { t } = useLanguage()
+  const { t, language } = useLanguage()
   const { user } = useAuth()
   const [actionError, setActionError] = useState<string | null>(null)
   const canDuplicate =
@@ -235,7 +267,7 @@ function ItemDetailPanel({
     childEntries.filter((c) => c.item.itemType === "part" || c.item.itemType === "assembly"),
     (c) => c.item.id
   )
-  const modified = item.modifiedAt ? new Date(item.modifiedAt).toLocaleString("pl-PL") : "—"
+  const modified = item.modifiedAt ? new Date(item.modifiedAt).toLocaleString(language) : "—"
   const typeLabelKey = itemTypeLabelKey(item)
   const typeLabel = typeLabelKey ? t(typeLabelKey) : fileTypeLabel(item)
 
@@ -295,6 +327,7 @@ function ItemDetailPanel({
 
   async function handleAddTag(name: string) {
     await api.addTag(item.id, name)
+    setHistoryRefreshSignal((n) => n + 1)
     await onTagsRefetch()
     await onItemsRefetch()
   }
@@ -303,6 +336,7 @@ function ItemDetailPanel({
     try {
       setActionError(null)
       await api.removeTag(item.id, tagName)
+      setHistoryRefreshSignal((n) => n + 1)
       await onItemsRefetch()
     } catch (err) {
       setActionError(err instanceof Error ? err.message : t("tag.removeFailed"))
@@ -310,7 +344,9 @@ function ItemDetailPanel({
   }
 
   return (
-    <div>
+    <DocumentationLanguageProvider languageId={documentationLanguageId} languageIds={documentationLanguageIds}>
+    <div className="flex flex-col gap-4">
+    <div className={PANEL_CARD}>
       {!hideActions &&
         (onRemoveFromStructure || canDuplicate || canDownloadDocumentation || onDeleteCompletely) && (
         <div className="mb-3 flex flex-col gap-1.5 border-b pb-3">
@@ -326,14 +362,13 @@ function ItemDetailPanel({
               </Button>
             )}
             {canDownloadDocumentation && (
-              <DocumentationDialog
+              <ItemDocumentationDialog
+                item={item}
                 trigger={
                   <Button size="sm" variant="outline">
                     {t("documentation.button")}
                   </Button>
                 }
-                fetchExtensions={() => api.getItemDocumentationExtensions(item.id)}
-                buildDownloadUrl={(extensions) => api.itemDocumentationUrl(item.id, extensions)}
               />
             )}
             {onDeleteCompletely && (
@@ -456,32 +491,48 @@ function ItemDetailPanel({
           <Hint>{t("item.noTags")}</Hint>
         )}
       </div>
-      <AddTagRow onAdd={handleAddTag} className="mt-2" disabled={isLocked(item) || !ownerEditable} />
+      <AddTagRow
+        onAdd={handleAddTag}
+        className="mt-2"
+        disabled={isLocked(item) || !ownerEditable}
+        suggestions={allTags.filter((tag) => !item.tags.includes(tag))}
+      />
 
       <SectionLabel>{t("item.properties")}</SectionLabel>
-      {/* Część ma komplet pól zależnych od rodzaju i nie potrzebuje edytora surowych
-          właściwości. Złożenie dostaje z PartPropertyForm masę (pole wspólne) i pola swojego
-          rodzaju (dziś: producent i typ produktu dla zakupowego), a dowolne własne klucze —
-          dalej generyczny PropertyEditor pod spodem. */}
+      {/* Część i Złożenie mają komplet pól zależnych od rodzaju (masa, dodatkowe informacje,
+          pola rodzaju) i nie potrzebują edytora surowych właściwości klucz–wartość, z którym
+          nie było wiadomo, co zrobić. Złożenie pokazuje go tylko wtedy, gdy ma już wpisane
+          własne klucze — żeby ich nie schować; da się je tam poprawić albo usunąć. Folder i
+          Plik nie mają pól rodzaju, więc zostaje im edytor. */}
       {item.itemType === "part" ? (
         <PartPropertyForm item={item} onChanged={refreshAfterAction} />
-      ) : (
+      ) : item.itemType === "assembly" ? (
         <>
-          {item.itemType === "assembly" && (
-            <PartPropertyForm item={item} onChanged={refreshAfterAction} />
+          <PartPropertyForm item={item} onChanged={refreshAfterAction} />
+          {Object.keys(propertyEditorEntries(item)).length > 0 && (
+            <PropertyEditor
+              itemId={item.id}
+              properties={propertyEditorEntries(item)}
+              locked={isLocked(item) || !ownerEditable}
+              lockedHint={!ownerEditable && !isLocked(item) ? t("item.ownerLockedHint") : undefined}
+              onChanged={refreshAfterAction}
+            />
           )}
-          <PropertyEditor
-            itemId={item.id}
-            properties={propertyEditorEntries(item)}
-            locked={isLocked(item) || !ownerEditable}
-            lockedHint={!ownerEditable && !isLocked(item) ? t("item.ownerLockedHint") : undefined}
-            onChanged={refreshAfterAction}
-          />
         </>
+      ) : (
+        <PropertyEditor
+          itemId={item.id}
+          properties={propertyEditorEntries(item)}
+          locked={isLocked(item) || !ownerEditable}
+          lockedHint={!ownerEditable && !isLocked(item) ? t("item.ownerLockedHint") : undefined}
+          onChanged={refreshAfterAction}
+        />
       )}
 
+    </div>
+
       {item.itemType === "assembly" && (
-        <>
+        <div className={PANEL_CARD}>
           <div className="flex items-end justify-between gap-2">
             <SectionLabel>{t("item.bom")}</SectionLabel>
             <div className="mb-1 flex items-center gap-3 text-[12.5px]">
@@ -513,6 +564,7 @@ function ItemDetailPanel({
                     <TableHead>{t("item.colRevision")}</TableHead>
                     <TableHead className="text-right">{t("common.quantity")}</TableHead>
                     <TableHead>{t("common.material")}</TableHead>
+                    <TableHead>{t("part.processes")}</TableHead>
                     <TableHead>{t("part.norm")}</TableHead>
                     <TableHead>{t("common.manufacturer")}</TableHead>
                     <TableHead>{t("item.colOrderNumber1")}</TableHead>
@@ -533,7 +585,9 @@ function ItemDetailPanel({
                         onSelectChild={onSelectChild}
                         onItemsRefetch={onItemsRefetch}
                         setBomError={setBomError}
-                        disabled={!ownerEditable}
+                        // Struktura wydanego (albo sprawdzanego/anulowanego) złożenia jest zamrożona
+                        // razem z jego właściwościami — zmienia się po powrocie do "W pracy".
+                        disabled={!ownerEditable || isLocked(item)}
                       />
                     ))}
                   </SortableContext>
@@ -552,9 +606,12 @@ function ItemDetailPanel({
             <Hint>{t("item.noPartsInAssembly")}</Hint>
           )}
           <FormError>{bomError}</FormError>
-        </>
+        </div>
       )}
 
+      {item.itemType === "assembly" && item.projectId && <AssemblyAssigneesCard itemId={item.id} />}
+
+    <div className={PANEL_CARD}>
       {item.itemType === "folder" && (
         <>
           <SectionLabel>{t("item.files")}</SectionLabel>
@@ -637,7 +694,7 @@ function ItemDetailPanel({
               )}
             </Badge>
             <span className="text-muted-foreground">
-              {new Date(clientVerification.createdAt).toLocaleString("pl-PL")}
+              {new Date(clientVerification.createdAt).toLocaleString(language)}
               {clientVerification.revisionNumber !== null &&
                 ` · ${t("item.revisionShort")} ${revisionLabel(clientVerification.revisionNumber)}`}
             </span>
@@ -648,14 +705,21 @@ function ItemDetailPanel({
         </>
       )}
 
+    </div>
+
       {(item.itemType === "part" || item.itemType === "assembly") && (
-        <UsedInPanel itemId={item.id} onSelectChild={onSelectChild} />
+        <div className={PANEL_CARD}>
+          <UsedInPanel itemId={item.id} onSelectChild={onSelectChild} />
+        </div>
       )}
 
       {(item.itemType === "part" || item.itemType === "assembly") && (
-        <ItemHistoryPanel itemId={item.id} refreshSignal={historyRefreshSignal} />
+        <div className={PANEL_CARD}>
+          <ItemHistoryPanel itemId={item.id} refreshSignal={historyRefreshSignal} />
+        </div>
       )}
     </div>
+    </DocumentationLanguageProvider>
   )
 }
 
@@ -683,6 +747,7 @@ function SortableBomRow({
   setBomError: (message: string | null) => void
   disabled?: boolean
 }) {
+  const languageId = useDocumentationLanguageId()
   const { t } = useLanguage()
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: child.id,
@@ -733,6 +798,7 @@ function SortableBomRow({
           />
         </TableCell>
         <TableCell>{bomPropertyOrDash(child.properties, "material")}</TableCell>
+        <TableCell>{bomProcessesOrDash(child.properties, languageId)}</TableCell>
         <TableCell>{bomPropertyOrDash(child.properties, "norm")}</TableCell>
         <TableCell>{bomPropertyOrDash(child.properties, "manufacturer")}</TableCell>
         <TableCell>{bomPropertyOrDash(child.properties, "orderNumber")}</TableCell>
@@ -772,6 +838,7 @@ function SortableBomRow({
           <TableCell>{entry.revisionLabel ?? "—"}</TableCell>
           <TableCell className="text-right">{entry.quantity}</TableCell>
           <TableCell>{bomPropertyOrDash(entry.properties, "material")}</TableCell>
+          <TableCell>{bomProcessesOrDash(entry.properties, languageId)}</TableCell>
           <TableCell>{bomPropertyOrDash(entry.properties, "norm")}</TableCell>
           <TableCell>{bomPropertyOrDash(entry.properties, "manufacturer")}</TableCell>
           <TableCell>{bomPropertyOrDash(entry.properties, "orderNumber")}</TableCell>

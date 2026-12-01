@@ -140,3 +140,35 @@ disagrees, these entries win.
 - Rejected: no STEP in the vault.
 - Supersedes: none.
 - Reopen if: none.
+
+## V-014: Upstream EasyPDM 0.10.1 merged once, on Daniel's say (2026-11-30, Daniel, F6a)
+- Status: Accepted
+- Context: The fork split from upstream at 74c2d43; upstream PR #4 (pawelcel/EasyPDM, 0.10.1) carries 202
+  commits of fixes and features, and the gap grows the longer it waits.
+- Decision: Upstream 0.10.1 is merged into the fork as a real merge (upstream history kept). The fork's vault
+  part-number migration is renumbered `087_part_numbers.sql` because upstream took 060 and runs to 086. The
+  hard-fork rule otherwise stands: later upstream changes come in only on Daniel's say, case by case.
+- Rejected: staying on the 74c2d43 base; pulling upstream as a matter of routine.
+- Supersedes: none.
+- Reopen if: Daniel asks for another upstream merge.
+
+## V-015: The internal apps platform is the vault's front door; the vault takes finished designs only (2026-11-30, Daniel)
+- Status: Accepted
+- Context: Upstream 0.10 adds people on projects, assembly assignees and a "My work" progress page.
+- Decision: The internal apps platform (IAP) is the front door to the vault and already uses Google sign-in.
+  The vault takes finished designs only, so upstream's people-assignment and "My work" features are not used by
+  sparkCAD and nothing is built on them. Documents live in a separate IAP module, not in the vault.
+- Rejected: tracking design work or documents in the vault.
+- Supersedes: none.
+- Reopen if: none.
+
+## V-016: Upstream's "only admins can release" switch stays available, default off (2026-11-30, Daniel)
+- Status: Accepted
+- Context: Upstream adds a Settings switch (`system_state.release_admin_only`, migration 060) that lets only
+  administrators release; Daniel has similar rules in IAP. Upstream also adds `catalogs_admin_only`.
+- Decision: The switch is kept available and left at its default (off); Daniel may turn it on later in
+  Settings. No migration or seed turns it on. V-011 still stands: anyone who did not make the change may
+  approve, and admins may approve their own. `catalogs_admin_only` also stays at its default (off).
+- Rejected: turning the switch on for sparkCAD now; removing the switch.
+- Supersedes: none.
+- Reopen if: Daniel turns the switch on, or asks for it to be on by default.

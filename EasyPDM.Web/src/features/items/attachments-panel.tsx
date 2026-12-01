@@ -16,9 +16,17 @@ function formatSize(size: number | null): string {
   return `${(size / (1024 * 1024)).toFixed(1)} MB`
 }
 
-function formatUploadedAt(uploadedAt: string | null): string {
+function formatUploadedAt(uploadedAt: string | null, language: string): string {
   if (!uploadedAt) return ""
-  return new Date(uploadedAt).toLocaleString("pl-PL")
+  return new Date(uploadedAt).toLocaleString(language)
+}
+
+// "date · size · who" -- the who was only in the item's History before, so a CAD file showed
+// when it arrived but not who sent it.
+function uploadMeta(attachment: Attachment, language: string): string {
+  return [formatUploadedAt(attachment.uploadedAt, language), formatSize(attachment.fileSize), attachment.uploadedBy ?? ""]
+    .filter(Boolean)
+    .join(" · ")
 }
 
 // Miejsce "PDF"/"STEP" — jeden załącznik na rolę, widoczny osobno OD załączników
@@ -39,7 +47,7 @@ function RoleSlot({
   onPreview: () => void
   disabled: boolean
 }) {
-  const { t } = useLanguage()
+  const { t, language } = useLanguage()
   const inputRef = useRef<HTMLInputElement>(null)
   // "3D" zamiast "STEP" — slot przyjmuje STEP/IGES/STL, nie tylko dosłownie format STEP.
   // Krótka etykieta na przycisku, pełna lista formatów obok w nagłówku (za mało miejsca
@@ -86,9 +94,7 @@ function RoleSlot({
             {/* Data i rozmiar jak przy plikach CAD: nowy STEP/PDF zastępuje poprzedni pod
                 tą samą nazwą, więc bez daty nie widać, czy wysyłka go faktycznie nadpisała. */}
             <span className="text-muted-foreground">
-              {formatUploadedAt(attachment.uploadedAt)}
-              {attachment.uploadedAt && attachment.fileSize !== null && " · "}
-              {formatSize(attachment.fileSize)}
+              {uploadMeta(attachment, language)}
             </span>
             <Button size="icon-xs" variant="ghost" onClick={onPreview} aria-label={t("common.preview")}>
               <Eye className="size-3 text-muted-foreground" />
@@ -124,7 +130,7 @@ function AttachmentsPanel({
   lockedHint?: string
   onChanged?: () => void | Promise<void>
 }) {
-  const { t } = useLanguage()
+  const { t, language } = useLanguage()
   const [attachments, setAttachments] = useState<Attachment[]>([])
   const [uploading, setUploading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -142,9 +148,14 @@ function AttachmentsPanel({
   // niż dla elementu, na który użytkownik już przeszedł.
   useEffect(() => {
     let cancelled = false
-    api.getAttachments(itemId).then((data) => {
-      if (!cancelled) setAttachments(data)
-    })
+    api
+      .getAttachments(itemId)
+      .then((data) => {
+        if (!cancelled) setAttachments(data)
+      })
+      .catch(() => {
+        if (!cancelled) setAttachments([])
+      })
     return () => {
       cancelled = true
     }
@@ -275,9 +286,7 @@ function AttachmentsPanel({
                   </a>
                   <div className="flex shrink-0 items-center gap-1">
                     <span className="text-muted-foreground">
-                      {formatUploadedAt(attachment.uploadedAt)}
-                      {attachment.uploadedAt && attachment.fileSize !== null && " · "}
-                      {formatSize(attachment.fileSize)}
+                      {uploadMeta(attachment, language)}
                     </span>
                     {previewKindOf(attachment.fileName) && (
                       <Button
@@ -345,9 +354,7 @@ function AttachmentsPanel({
                   </a>
                   <div className="flex shrink-0 items-center gap-1">
                     <span className="text-muted-foreground">
-                      {formatUploadedAt(attachment.uploadedAt)}
-                      {attachment.uploadedAt && attachment.fileSize !== null && " · "}
-                      {formatSize(attachment.fileSize)}
+                      {uploadMeta(attachment, language)}
                     </span>
                     {previewKindOf(attachment.fileName) && (
                       <Button
@@ -416,9 +423,7 @@ function AttachmentsPanel({
               </a>
               <div className="flex shrink-0 items-center gap-2">
                 <span className="text-muted-foreground">
-                  {formatUploadedAt(attachment.uploadedAt)}
-                  {attachment.uploadedAt && attachment.fileSize !== null && " · "}
-                  {formatSize(attachment.fileSize)}
+                  {uploadMeta(attachment, language)}
                 </span>
                 {previewKindOf(attachment.fileName) && (
                   <Button
@@ -470,7 +475,7 @@ function AttachmentsPanel({
           open
           onOpenChange={(open) => !open && setPreviewing(null)}
           fileName={previewing.fileName}
-          url={api.attachmentDownloadUrl(previewing.id)}
+          url={api.attachmentDownloadUrl(previewing.id, previewing.version)}
           kind={previewKindOf(previewing.fileName)!}
         />
       )}

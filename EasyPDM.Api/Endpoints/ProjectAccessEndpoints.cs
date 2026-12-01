@@ -85,11 +85,16 @@ static class ProjectAccessEndpoints
             if (affected > 0 && projectName is not null)
                 await Notifications.NotifyAsync(conn, app.Logger, userId, "project_unassigned", new { projectName }, projectId: projectId);
 
+            // Without access the person can no longer lead it, take part in it or work on its
+            // assemblies (ProjectTeamEndpoints).
+            if (affected > 0)
+                await ProjectTeamEndpoints.PruneAsync(conn, projectId);
+
             return Results.Ok();
         });
     }
 
-    private static IResult Forbidden() => Results.Text("Wymagane uprawnienia administratora.", statusCode: StatusCodes.Status403Forbidden);
+    private static IResult Forbidden() => Results.Text("Administrator rights required.", statusCode: StatusCodes.Status403Forbidden);
 
     private static async Task<string?> GetProjectNameAsync(NpgsqlConnection conn, Guid projectId)
     {

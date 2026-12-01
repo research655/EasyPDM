@@ -11,7 +11,7 @@ static class AttachmentEndpoints
     // (podpięcie pliku jako elementu podrzędnego w strukturze).
     private static bool AcceptsAttachments(string itemType) => itemType != "folder";
 
-    public static void MapAttachmentEndpoints(this WebApplication app, string connectionString, StorageSettings storage)
+    public static void MapAttachmentEndpoints(this WebApplication app, string connectionString, StorageSettings storage, UploadPolicy uploads)
     {
         // GET /api/items/{itemId}/attachments — odczyt, świadomie otwarty dla KAŻDEGO
         // zalogowanego użytkownika (zob. GET /api/items), bez sprawdzenia dostępu do projektu.
@@ -24,11 +24,13 @@ static class AttachmentEndpoints
             await using var conn = new NpgsqlConnection(connectionString);
             await conn.OpenAsync();
 
-            const string sql = """
-                SELECT id, file_name, file_size, uploaded_at, preview_role, revision_number
-                FROM item_attachments
-                WHERE item_id = @itemId
-                ORDER BY uploaded_at;
+            var sql = $"""
+                SELECT a.id, a.file_name, a.file_size, a.uploaded_at, a.preview_role, a.revision_number,
+                       {UserNames.FullNameSql("u")}, a.file_hash
+                FROM item_attachments a
+                LEFT JOIN users u ON u.id = a.uploaded_by
+                WHERE a.item_id = @itemId
+                ORDER BY a.uploaded_at;
                 """;
             await using var cmd = new NpgsqlCommand(sql, conn);
             cmd.Parameters.AddWithValue("itemId", itemId);
@@ -44,7 +46,12 @@ static class AttachmentEndpoints
                     fileSize = reader.IsDBNull(2) ? (long?)null : reader.GetInt64(2),
                     uploadedAt = reader.IsDBNull(3) ? (DateTime?)null : reader.GetDateTime(3),
                     role = reader.IsDBNull(4) ? null : reader.GetString(4),
-                    revisionNumber = reader.IsDBNull(5) ? (int?)null : reader.GetInt32(5)
+                    revisionNumber = reader.IsDBNull(5) ? (int?)null : reader.GetInt32(5),
+                    uploadedBy = reader.IsDBNull(6) ? null : reader.GetString(6),
+                    // Changes whenever the stored file does -- also when the server rewrites it
+                    // in place, as the drawing stamp does on review and release -- so the web
+                    // app can put it in the file's URL and its PDF preview reloads.
+                    version = reader.IsDBNull(7) ? null : reader.GetString(7)
                 });
             }
 
@@ -55,21 +62,34 @@ static class AttachmentEndpoints
         app.MapPost("/api/items/{itemId:guid}/attachments", async (Guid itemId, HttpRequest request, HttpContext ctx) =>
         {
             if (!request.HasFormContentType)
-                return Results.BadRequest("Oczekiwano danych multipart/form-data.");
+                return Results.BadRequest("Expected multipart/form-data.");
 
             var form = await request.ReadFormAsync();
             var file = form.Files.GetFile("file");
             if (file is null || file.Length == 0)
-                return Results.BadRequest("Brak pliku w polu 'file'.");
+                return Results.BadRequest("No file in the 'file' field.");
+            if (uploads.Check(file) is { } refused)
+                return refused;
 
             var role = form["role"].ToString();
             if (role == "") role = null;
             if (role is not null && role is not ("pdf" or "step" or "cad" or "drawing" or "image"))
-                return Results.BadRequest("Pole 'role' musi być 'pdf', 'step', 'cad', 'drawing', 'image' albo puste.");
+                return Results.BadRequest("Field 'role' must be 'pdf', 'step', 'cad', 'drawing', 'image' or empty.");
+
+            // Which EasyPDM sheet a drawing PDF was exported from (sent by the CAD macros); the
+            // release stamp needs it to find the APPROVED BY field (DrawingStamp.cs). Anything
+            // else -- another value, or on a non-PDF -- is simply not recorded.
+            var sheetLayout = form["sheetLayout"].ToString();
+            if (role != "pdf" || !DrawingStamp.IsKnownLayout(sheetLayout))
+                sheetLayout = null;
+
+            // The version stamp a CAD client wrote into the file it sends (CadVersionEndpoints.cs);
+            // kept only on a "cad" file and only in a plain form, anything else is ignored.
+            var contentVersion = CadVersionEndpoints.CleanContentVersion(role, form["contentVersion"].ToString());
 
             var info = await ItemEndpoints.GetItemTypeAndStatus(connectionString, itemId);
             if (info is null)
-                return Results.NotFound("Element nie istnieje.");
+                return Results.NotFound("The item does not exist.");
 
             await using var conn = new NpgsqlConnection(connectionString);
             await conn.OpenAsync();
@@ -78,9 +98,9 @@ static class AttachmentEndpoints
                 return ItemEndpoints.ProjectAccessForbidden();
 
             if (!AcceptsAttachments(info.Value.ItemType))
-                return Results.BadRequest("Ten typ elementu nie przyjmuje załączników.");
+                return Results.BadRequest("This item type does not take attachments.");
             if (ItemEndpoints.IsLocked(info.Value.ItemType, info.Value.Status))
-                return Results.BadRequest("Załączniki można dodawać tylko w statusie 'W pracy'.");
+                return Results.BadRequest("Attachments can only be added while the item is In progress.");
             var user = (CurrentUser)ctx.Items["CurrentUser"]!;
             if (!ItemEndpoints.CanEditOwnerLocked(user.Id, info.Value.OwnerId, info.Value.OwnerLocked))
                 return ItemEndpoints.OwnerLockedForbidden();
@@ -104,8 +124,8 @@ static class AttachmentEndpoints
             }
 
             const string insertSql = """
-                INSERT INTO item_attachments (id, item_id, file_name, file_path, file_hash, file_size, uploaded_at, preview_role, revision_number)
-                VALUES (@id, @itemId, @fileName, @filePath, @hash, @size, now(), @role, @revisionNumber);
+                INSERT INTO item_attachments (id, item_id, file_name, file_path, file_hash, file_size, uploaded_at, uploaded_by, preview_role, revision_number, sheet_layout, content_version)
+                VALUES (@id, @itemId, @fileName, @filePath, @hash, @size, now(), @uploadedBy, @role, @revisionNumber, @sheetLayout, @contentVersion);
                 """;
             try
             {
@@ -117,10 +137,15 @@ static class AttachmentEndpoints
                 insertCmd.Parameters.AddWithValue("fileName", file.FileName);
                 insertCmd.Parameters.AddWithValue("filePath", storedPath);
                 insertCmd.Parameters.AddWithValue("hash", hash);
+                insertCmd.Parameters.AddWithValue("uploadedBy", user.Id);
                 insertCmd.Parameters.AddWithValue("size", file.Length);
                 insertCmd.Parameters.AddWithValue("role", (object?)role ?? DBNull.Value);
                 insertCmd.Parameters.AddWithValue("revisionNumber", (object?)info.Value.RevisionNumber ?? DBNull.Value);
+                insertCmd.Parameters.AddWithValue("sheetLayout", (object?)sheetLayout ?? DBNull.Value);
+                insertCmd.Parameters.AddWithValue("contentVersion", (object?)contentVersion ?? DBNull.Value);
                 await insertCmd.ExecuteNonQueryAsync();
+                if (role == "cad")
+                    await CadVersionEndpoints.RecordAsync(conn, itemId, attachmentId, file.FileName, contentVersion, hash, info.Value.RevisionNumber, user.Id);
             }
             catch
             {
@@ -143,11 +168,11 @@ static class AttachmentEndpoints
         app.MapPost("/api/items/{itemId:guid}/attachments/register", async (Guid itemId, RegisterAttachmentRequest body, HttpContext ctx) =>
         {
             if (body.Role is not null && body.Role is not ("pdf" or "step" or "cad" or "drawing" or "image"))
-                return Results.BadRequest("Pole 'role' musi być 'pdf', 'step', 'cad', 'drawing', 'image' albo puste.");
+                return Results.BadRequest("Field 'role' must be 'pdf', 'step', 'cad', 'drawing', 'image' or empty.");
 
             var info = await ItemEndpoints.GetItemTypeAndStatus(connectionString, itemId);
             if (info is null)
-                return Results.NotFound("Element nie istnieje.");
+                return Results.NotFound("The item does not exist.");
 
             await using var conn = new NpgsqlConnection(connectionString);
             await conn.OpenAsync();
@@ -156,9 +181,9 @@ static class AttachmentEndpoints
                 return ItemEndpoints.ProjectAccessForbidden();
 
             if (!AcceptsAttachments(info.Value.ItemType))
-                return Results.BadRequest("Ten typ elementu nie przyjmuje załączników.");
+                return Results.BadRequest("This item type does not take attachments.");
             if (ItemEndpoints.IsLocked(info.Value.ItemType, info.Value.Status))
-                return Results.BadRequest("Załączniki można dodawać tylko w statusie 'W pracy'.");
+                return Results.BadRequest("Attachments can only be added while the item is In progress.");
             var user = (CurrentUser)ctx.Items["CurrentUser"]!;
             if (!ItemEndpoints.CanEditOwnerLocked(user.Id, info.Value.OwnerId, info.Value.OwnerLocked))
                 return ItemEndpoints.OwnerLockedForbidden();
@@ -172,14 +197,14 @@ static class AttachmentEndpoints
             }
             catch (ArgumentException)
             {
-                return Results.BadRequest("Niepoprawna ścieżka pliku.");
+                return Results.BadRequest("Invalid file path.");
             }
 
             if (!fullPath.StartsWith(storageRootFull + Path.DirectorySeparatorChar, StringComparison.Ordinal))
-                return Results.BadRequest("Ścieżka musi znajdować się wewnątrz magazynu plików serwera.");
+                return Results.BadRequest("The path must be inside the server's file storage.");
 
             if (!File.Exists(fullPath))
-                return Results.NotFound("Plik nie istnieje pod podaną ścieżką.");
+                return Results.NotFound("No file exists at the given path.");
 
             var attachmentId = Guid.NewGuid();
             var fileName = Path.GetFileName(fullPath);
@@ -195,8 +220,8 @@ static class AttachmentEndpoints
             await ReplaceExistingRoleAttachmentAsync(conn, itemId, body.Role, fileName, fullPath, user.Id);
 
             const string insertSql = """
-                INSERT INTO item_attachments (id, item_id, file_name, file_path, file_hash, file_size, uploaded_at, preview_role, revision_number)
-                VALUES (@id, @itemId, @fileName, @filePath, @hash, @size, now(), @role, @revisionNumber);
+                INSERT INTO item_attachments (id, item_id, file_name, file_path, file_hash, file_size, uploaded_at, uploaded_by, preview_role, revision_number)
+                VALUES (@id, @itemId, @fileName, @filePath, @hash, @size, now(), @uploadedBy, @role, @revisionNumber);
                 """;
             await using var insertCmd = new NpgsqlCommand(insertSql, conn);
             insertCmd.Parameters.AddWithValue("id", attachmentId);
@@ -204,10 +229,14 @@ static class AttachmentEndpoints
             insertCmd.Parameters.AddWithValue("fileName", fileName);
             insertCmd.Parameters.AddWithValue("filePath", fullPath);
             insertCmd.Parameters.AddWithValue("hash", hash);
+            insertCmd.Parameters.AddWithValue("uploadedBy", user.Id);
             insertCmd.Parameters.AddWithValue("size", fileSize);
             insertCmd.Parameters.AddWithValue("role", (object?)body.Role ?? DBNull.Value);
             insertCmd.Parameters.AddWithValue("revisionNumber", (object?)info.Value.RevisionNumber ?? DBNull.Value);
             await insertCmd.ExecuteNonQueryAsync();
+            if (body.Role == "cad")
+                await CadVersionEndpoints.RecordAsync(conn, itemId, attachmentId, fileName,
+                    CadVersionEndpoints.CleanContentVersion(body.Role, body.ContentVersion), hash, info.Value.RevisionNumber, user.Id);
 
             await LogAttachmentHistoryAsync(conn, itemId, fileName, "added", user.Id);
 
@@ -241,9 +270,15 @@ static class AttachmentEndpoints
             }
 
             if (!File.Exists(path))
-                return Results.NotFound("Plik zniknął z magazynu na dysku serwera.");
+                return Results.NotFound("The file is missing from the server's storage.");
 
-            return Results.File(path, "application/octet-stream", fileName);
+            // The same URL can serve another file: an upload of the same revision replaces it, and
+            // the drawing stamp rewrites the PDF on review and release. Browsers may otherwise keep
+            // the old copy on their own heuristics; "no-cache" makes them ask first, and the file's
+            // modification time answers with a 304 when nothing changed.
+            ctx.Response.Headers.CacheControl = "no-cache";
+            return Results.File(path, "application/octet-stream", fileName,
+                lastModified: File.GetLastWriteTimeUtc(path));
         });
 
         // DELETE /api/attachments/{id}
@@ -287,7 +322,7 @@ static class AttachmentEndpoints
                 return ItemEndpoints.ProjectAccessForbidden();
 
             if (ItemEndpoints.IsLocked(itemType, status))
-                return Results.BadRequest("Załączniki można usuwać tylko w statusie 'W pracy'.");
+                return Results.BadRequest("Attachments can only be removed while the item is In progress.");
 
             var user = (CurrentUser)ctx.Items["CurrentUser"]!;
             if (!ItemEndpoints.CanEditOwnerLocked(user.Id, ownerId, ownerLocked))
@@ -434,4 +469,6 @@ static class AttachmentEndpoints
     }
 }
 
-record RegisterAttachmentRequest(string FilePath, string? Role = null);
+// ContentVersion: the version stamp the SolidWorks macro writes into the file (see
+// CadVersionEndpoints), as the "contentVersion" form field of a plain upload.
+record RegisterAttachmentRequest(string FilePath, string? Role = null, string? ContentVersion = null);

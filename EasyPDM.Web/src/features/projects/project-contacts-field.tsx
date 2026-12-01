@@ -1,0 +1,195 @@
+import { useEffect, useState } from "react"
+import { Info, X } from "lucide-react"
+
+import { api } from "@/api/client"
+import type { ClientContact, ProjectContact } from "@/api/types"
+import { Button } from "@/components/ui/button"
+import {
+  Combobox,
+  ComboboxContent,
+  ComboboxEmpty,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxList,
+} from "@/components/ui/combobox"
+import { FormError } from "@/components/ui/form-error"
+import { Hint } from "@/components/ui/hint"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import { ContactInfoDialog } from "@/features/projects/contact-info-dialog"
+import { useLanguage } from "@/i18n/use-language"
+
+function personLabel(contact: { firstName: string | null; lastName: string | null } | undefined): string {
+  if (!contact) return ""
+  return [contact.firstName, contact.lastName].filter(Boolean).join(" ")
+}
+
+// People on the client's side involved in the project, each with a role (purchasing,
+// acceptance...), under the project lead and picked from the same contacts: the client's own and
+// those of the project's Name 2 (availableContacts, loaded by the panel for the lead). One person
+// can be added several times with different roles, so a row is addressed by its own id. The server
+// drops the ones who no longer belong when the client or Name 2 changes, so the list is reloaded
+// whenever those change. Only an administrator edits it, as the other project fields.
+function ProjectContactsField({
+  projectId,
+  clientId,
+  clientName2Id,
+  availableContacts,
+  isAdmin,
+}: {
+  projectId: string
+  clientId: number | null
+  clientName2Id: number | null
+  availableContacts: ClientContact[]
+  isAdmin: boolean
+}) {
+  const { t } = useLanguage()
+  const [people, setPeople] = useState<ProjectContact[]>([])
+  const [roles, setRoles] = useState<Record<number, string>>({})
+  // The row just added: its role field takes the focus, so the role is typed straight away.
+  const [justAdded, setJustAdded] = useState<number | null>(null)
+  const [error, setError] = useState("")
+  const [showing, setShowing] = useState<ProjectContact | null>(null)
+
+  async function reload() {
+    try {
+      const list = await api.getProjectContacts(projectId)
+      setPeople(list)
+      setRoles(Object.fromEntries(list.map((p) => [p.id, p.role])))
+    } catch {
+      setPeople([])
+    }
+  }
+
+  useEffect(() => {
+    void reload()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId, clientId, clientName2Id])
+
+  const candidates = availableContacts
+
+  // Picking a person adds them at once, with no role yet; the role is typed in their new row.
+  async function add(contactId: number) {
+    setError("")
+    try {
+      const { id } = await api.addProjectContact(projectId, contactId, "")
+      setJustAdded(id)
+      await reload()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  async function saveRole(id: number) {
+    const role = (roles[id] ?? "").trim()
+    if (role === people.find((p) => p.id === id)?.role) return
+    setError("")
+    try {
+      await api.updateProjectContactRole(projectId, id, role)
+      await reload()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  async function remove(id: number) {
+    setError("")
+    try {
+      await api.removeProjectContact(projectId, id)
+      await reload()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      <Label>{t("project.contacts")}</Label>
+      {!clientId ? (
+        <Hint>{t("project.leadContactNeedsClientHint")}</Hint>
+      ) : (
+        <>
+          {people.length === 0 ? (
+            <Hint>{t("project.noContacts")}</Hint>
+          ) : (
+            <ul className="flex flex-col gap-1.5">
+              {people.map((p) => (
+                <li key={p.id} className="flex items-center gap-2">
+                  <div className="w-1/3 min-w-0 truncate text-sm">
+                    {personLabel(p)}
+                    {p.position && <span className="ml-1.5 text-[12.5px] text-muted-foreground">{p.position}</span>}
+                  </div>
+                  {isAdmin ? (
+                    <Input
+                      className="flex-1"
+                      autoFocus={p.id === justAdded}
+                      value={roles[p.id] ?? ""}
+                      placeholder={t("project.contactRolePlaceholder")}
+                      aria-label={t("project.contactRole")}
+                      onChange={(e) => setRoles((r) => ({ ...r, [p.id]: e.target.value }))}
+                      onBlur={() => saveRole(p.id)}
+                    />
+                  ) : (
+                    <span className="flex-1 truncate text-sm text-muted-foreground">{p.role || "-"}</span>
+                  )}
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="outline"
+                    aria-label={t("project.contactDetailsAria")}
+                    title={t("project.contactDetailsAria")}
+                    onClick={() => setShowing(p)}
+                  >
+                    <Info className="size-4" />
+                  </Button>
+                  {isAdmin && (
+                    <Button
+                      type="button"
+                      size="icon-xs"
+                      variant="ghost"
+                      aria-label={t("project.removeContactAria")}
+                      title={t("project.removeContactAria")}
+                      onClick={() => remove(p.id)}
+                    >
+                      <X />
+                    </Button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+          {isAdmin &&
+            (candidates.length > 0 ? (
+              <Combobox
+                key={people.length}
+                items={candidates.map((c) => c.id)}
+                value={null}
+                onValueChange={(v) => {
+                  if (v !== null && v !== undefined) void add(v as number)
+                }}
+                itemToStringLabel={(id: number) => personLabel(candidates.find((c) => c.id === id))}
+              >
+                <ComboboxInput placeholder={t("project.addContactPlaceholder")} />
+                <ComboboxContent>
+                  <ComboboxEmpty>{t("project.noMatchingLeadContact")}</ComboboxEmpty>
+                  <ComboboxList>
+                    {(id: number) => (
+                      <ComboboxItem key={id} value={id}>
+                        {personLabel(candidates.find((c) => c.id === id))}
+                      </ComboboxItem>
+                    )}
+                  </ComboboxList>
+                </ComboboxContent>
+              </Combobox>
+            ) : (
+              availableContacts.length === 0 && <Hint>{t("project.noLeadContactsHint")}</Hint>
+            ))}
+          <FormError>{error}</FormError>
+          {showing && <ContactInfoDialog contact={showing} onClose={() => setShowing(null)} />}
+        </>
+      )}
+    </div>
+  )
+}
+
+export { ProjectContactsField }

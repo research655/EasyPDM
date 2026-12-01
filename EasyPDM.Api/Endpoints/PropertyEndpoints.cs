@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Npgsql;
 
 static class PropertyEndpoints
@@ -9,6 +10,12 @@ static class PropertyEndpoints
     {
         "price", "currency", "priceType", "priceDate"
     };
+
+    // Changing any of these counts as entering the price: the panel shows "Price entered on
+    // <date> by <name>", and the name is stamped here from the session -- never taken from the
+    // request, or anyone could sign a price with someone else's name.
+    private static readonly string[] PriceKeys = { "price", "currency", "priceType" };
+    private const string PriceByKey = "priceBy";
 
     public static void MapPropertyEndpoints(this WebApplication app, string connectionString)
     {
@@ -21,7 +28,7 @@ static class PropertyEndpoints
             // rzucałoby niezłapany wyjątek niżej (EnumerateObject()/JSONB `||` na nie-obiekcie) —
             // 500 zamiast czytelnego 400.
             if (body.ValueKind != JsonValueKind.Object)
-                return Results.BadRequest("Body musi być obiektem JSON.");
+                return Results.BadRequest("The body must be a JSON object.");
 
             var info = await ItemEndpoints.GetItemTypeAndStatus(connectionString, id);
             if (info is null)
@@ -33,13 +40,19 @@ static class PropertyEndpoints
             if (!await ItemEndpoints.HasProjectAccessAsync(conn, ctx, info.Value.ProjectId))
                 return ItemEndpoints.ProjectAccessForbidden();
 
+            if (ItemPropertyShapes.Validate(body) is { } shapeError)
+                return Results.BadRequest(shapeError);
+
+            var props = JsonNode.Parse(body.GetRawText())!.AsObject();
+            props.Remove(PriceByKey);
+
             if (ItemEndpoints.IsLocked(info.Value.ItemType, info.Value.Status))
             {
-                foreach (var prop in body.EnumerateObject())
+                foreach (var prop in props)
                 {
-                    if (!AlwaysEditableKeys.Contains(prop.Name))
+                    if (!AlwaysEditableKeys.Contains(prop.Key))
                         return Results.BadRequest(
-                            "Właściwości można zmieniać tylko w statusie 'W pracy' (wyjątek: cena, waluta, brutto/netto).");
+                            "Properties can only be changed while the item is In progress (except price, currency, gross/net).");
                 }
             }
 
@@ -74,12 +87,34 @@ static class PropertyEndpoints
                 && await HasNamedFileAsync(conn, id))
             {
                 return Results.BadRequest(
-                    "Nie można zmienić rodzaju — element ma już plik w jednym z wyróżnionych pól " +
-                    "(CAD, rysunek, PDF, model 3D), a nazwy tych plików zawierają jego numer, " +
-                    "który od rodzaju zależy.");
+                    "The kind cannot be changed — the item already has a file in one of the dedicated slots " +
+                    "(CAD, drawing, PDF, 3D model), and those file names contain its number, " +
+                    "which depends on the kind.");
             }
 
+            if (PriceKeys.Any(props.ContainsKey))
+                props[PriceByKey] = await FullNameAsync(conn, user.Id);
+
             await using var tx = await conn.BeginTransactionAsync();
+
+            // Historia najpierw, póki stare wartości są jeszcze na miejscu: jeden wpis na klucz,
+            // którego wartość naprawdę się zmienia (porównanie jsonb, więc 1.50 i 1.5 to to samo).
+            // Makra CAD wysyłają masę i materiał przy każdym zapisie; niezmieniona wartość nie
+            // może zapychać historii. priceBy to podpis ceny stawiany przez serwer, nie zmiana.
+            const string historySql = """
+                INSERT INTO item_change_history (item_id, change, prop_key, old_value, new_value, user_id)
+                SELECT i.id, 'property_set', n.key, i.properties ->> n.key, n.value #>> '{}', @userId
+                FROM items i, jsonb_each(@props::jsonb) n
+                WHERE i.id = @id AND n.key <> @priceBy AND (i.properties -> n.key) IS DISTINCT FROM n.value;
+                """;
+            await using (var historyCmd = new NpgsqlCommand(historySql, conn, tx))
+            {
+                historyCmd.Parameters.AddWithValue("id", id);
+                historyCmd.Parameters.AddWithValue("props", props.ToJsonString());
+                historyCmd.Parameters.AddWithValue("priceBy", PriceByKey);
+                historyCmd.Parameters.AddWithValue("userId", user.Id);
+                await historyCmd.ExecuteNonQueryAsync();
+            }
 
             const string sql = """
                 UPDATE items SET properties = properties || @props::jsonb
@@ -88,7 +123,7 @@ static class PropertyEndpoints
             await using (var cmd = new NpgsqlCommand(sql, conn, tx))
             {
                 cmd.Parameters.AddWithValue("id", id);
-                cmd.Parameters.AddWithValue("props", body.GetRawText());
+                cmd.Parameters.AddWithValue("props", props.ToJsonString());
                 await cmd.ExecuteNonQueryAsync();
             }
 
@@ -144,16 +179,28 @@ static class PropertyEndpoints
 
             if (ItemEndpoints.IsLocked(info.Value.ItemType, info.Value.Status) && !AlwaysEditableKeys.Contains(key))
                 return Results.BadRequest(
-                    "Właściwości można zmieniać tylko w statusie 'W pracy' (wyjątek: cena, waluta, brutto/netto).");
+                    "Properties can only be changed while the item is In progress (except price, currency, gross/net).");
 
             var user = (CurrentUser)ctx.Items["CurrentUser"]!;
             if (!ItemEndpoints.CanEditOwnerLocked(user.Id, info.Value.OwnerId, info.Value.OwnerLocked))
                 return ItemEndpoints.OwnerLockedForbidden();
 
-            const string sql = "UPDATE items SET properties = properties - @key WHERE id = @id;";
+            // Usunięcie i jego wpis w historii jednym zapytaniem; usunięcie klucza, którego nie
+            // ma, nie dodaje wpisu.
+            const string sql = """
+                WITH old AS (SELECT id, properties -> @key AS value FROM items WHERE id = @id),
+                removed AS (UPDATE items SET properties = properties - @key WHERE id = @id),
+                logged AS (
+                    INSERT INTO item_change_history (item_id, change, prop_key, old_value, user_id)
+                    SELECT old.id, 'property_removed', @key, old.value #>> '{}', @userId FROM old
+                    WHERE old.value IS NOT NULL
+                )
+                SELECT 1;
+                """;
             await using var cmd = new NpgsqlCommand(sql, conn);
             cmd.Parameters.AddWithValue("id", id);
             cmd.Parameters.AddWithValue("key", key);
+            cmd.Parameters.AddWithValue("userId", user.Id);
             await cmd.ExecuteNonQueryAsync();
 
             return Results.Ok();
@@ -171,12 +218,20 @@ static class PropertyEndpoints
 
     // Czy element ma plik w którymś z czterech wyróżnionych pól -- czyli taki, którego nazwę
     // makro zbudowało z numeru elementu.
-    private static async Task<bool> HasNamedFileAsync(NpgsqlConnection conn, Guid id)
+    internal static async Task<bool> HasNamedFileAsync(NpgsqlConnection conn, Guid id)
     {
         await using var cmd = new NpgsqlCommand(
             "SELECT EXISTS (SELECT 1 FROM item_attachments WHERE item_id = @id AND preview_role IS NOT NULL);",
             conn);
         cmd.Parameters.AddWithValue("id", id);
         return (bool)(await cmd.ExecuteScalarAsync())!;
+    }
+
+    private static async Task<string?> FullNameAsync(NpgsqlConnection conn, Guid userId)
+    {
+        await using var cmd = new NpgsqlCommand(
+            $"SELECT {UserNames.FullNameSql("u")} FROM users u WHERE u.id = @id;", conn);
+        cmd.Parameters.AddWithValue("id", userId);
+        return await cmd.ExecuteScalarAsync() as string;
     }
 }

@@ -10,6 +10,301 @@ All notable changes to EasyPDM are documented in this file.
 ### Fixed
 - **The startup migration lock is released when migrations finish.** It was a session lock left on a connection that went back to the pool, so a second start in the same process (the test suite does this for every test) waited on it until the command timed out.
 
+## [0.10.1]
+
+**In short:** "My work" stays short with many assemblies, and shows which of them are done.
+
+Update as usual: run the new installer over the old one, or pull the new Docker images. Nothing to change in the database by hand.
+
+![My work with the project's assemblies folded to one line each](https://raw.githubusercontent.com/wiki/pawelcel/EasyPDM/images/using-my-work-folded.png)
+
+![My work as the project's lead: a tick by the assembly once its 100 % entry is accepted](https://raw.githubusercontent.com/wiki/pawelcel/EasyPDM/images/using-my-work-lead.png)
+
+### Added
+- **Done tick.** A green tick next to an assembly's name in "My work" shows the work on it is done: its latest entry says 100 % and the lead has accepted it. A newer entry takes the tick away until it is reviewed too.
+
+### Changed
+- **Folding in "My work".** Each assembly folds with the arrow to the left of its name down to one line with the progress bar, hiding its entries, reviews and the form for a new one. A button at the right of the project's name folds or unfolds all of the project's assemblies at once, and the browser remembers what was folded.
+- **Larger project names in "My work",** so the project stands out above its assemblies.
+
+## [0.10.0]
+
+**In short:** who is involved in a project, on both sides. A project names its lead and the people taking part in the company, with their roles, and the people on the client's side with theirs; each assembly lists who of the team works on it and who leads that work, and a new "My work" page collects their progress entries for the lead to accept or comment on. The item and project panels are split into cards, and a client's second name lists its projects.
+
+![My work: an assembly's progress entries, one accepted and one with the lead's remarks, and the form for a new one](https://raw.githubusercontent.com/wiki/pawelcel/EasyPDM/images/using-my-work.png)
+
+![My work as the project's lead: Accept and Remarks next to each entry](https://raw.githubusercontent.com/wiki/pawelcel/EasyPDM/images/using-my-work-lead.png)
+
+![A project's people in the company: the lead and the people taking part with their roles](https://raw.githubusercontent.com/wiki/pawelcel/EasyPDM/images/using-project-team.png)
+
+![An assembly's card of people working on it, the lead marked with a star](https://raw.githubusercontent.com/wiki/pawelcel/EasyPDM/images/using-assembly-assignees.png)
+
+![The project's order documents and, below them, the people on the client's side with their roles](https://raw.githubusercontent.com/wiki/pawelcel/EasyPDM/images/using-project-people.png)
+
+Update as usual: run the new installer over the old one, or pull the new Docker images. The database is updated by itself on the first start.
+
+### Added
+- **My work.** A new page in the main menu lists the projects you take part in (as their lead, on their team or assigned to an assembly) and, in each, the assemblies assigned to you, led by their number; clicking one opens it in its project. Under each assembly you add progress entries — what was done and how far along it is, in percent — one below the other, with a progress bar showing the latest. You can delete your latest entry for a while after adding it (15 minutes by default, set under Settings → Users) and only until it is reviewed. The project's lead sees every assembly of the project that has people on it, with everyone's entries, and accepts an entry or adds remarks with a comment; the author gets a notification.
+- **People in the company on a project.** A project has a card for its side of the company: the project lead, picked among EasyPDM users, and the people taking part, each with a role (design, process planning…); one person can hold several roles. They are picked from the users who can see the project and the administrators. An administrator edits it; whoever loses access to the project leaves its team.
+- **People working on an assembly.** An assembly in a project has a card listing who of the project's team works on it — any number of people, and a person can work on several assemblies — with a star for the one who leads the work. Only the project's lead in the company assigns them, and each person assigned gets a notification (it can be turned off under Settings → Notifications); people who leave the project's team are taken off its assemblies.
+- **People on the client's side of a project.** A project has a section of its own, below the order documents, for the people on the client's side: the project lead and everyone else involved, each with a role (purchasing, acceptance, commissioning…) and an ⓘ that shows their phone, e-mail and position. They are picked from the same contacts as the lead (the client's own and those of the project's second name), and one person can be added several times with different roles. An administrator adds them, edits their roles and removes them; when the project's client or second name changes, the people who no longer belong are taken off.
+- **Projects of a second name.** A client's second name now lists the projects filed under it, as the client lists its own, each with a jump to the project.
+
+### Changed
+- **Sections in the project panel.** The project panel is now a stack of cards like the item panel: the project's fields, the order documents (quote, order confirmation, other attachments) and the client verification overview each in a card of their own.
+
+## [0.9.9]
+
+**In short:** the item panel is split into cards, so its BOM, "Used in" and history stand apart, and all notifications can be deleted at once.
+
+Update as usual: run the new installer over the old one, or pull the new Docker images. Nothing to change in the database by hand.
+
+### Added
+- **Delete all notifications.** The notifications panel has a "Delete all" button next to "Mark all as read", so a long list no longer has to be cleared one by one. It asks once, in place: the first click turns it into a red "Really delete?", the second deletes your notifications (only yours).
+
+### Changed
+- **Sections in the item panel.** The item panel is now a stack of cards on the page background, like the sections of Settings: the fields, the BOM of an assembly, the attachments, "Used in" and the history each in a card of their own, instead of one long column.
+
+## [0.9.8]
+
+**In short:** the Docker images now run on ARM too (Raspberry Pi 4/5, ARM servers), and the Windows installer finds PostgreSQL installed outside `C:\Program Files`.
+
+Update as usual: run the new installer over the old one, or pull the new Docker images. Nothing to change in the database by hand.
+
+### Fixed
+- **Docker on ARM.** Both images on GHCR (`easypdm-api`, `easypdm-postgres`) were built for amd64 only, so a Raspberry Pi or another ARM machine could run EasyPDM only by building it itself, and updating it by pulling the new images (as Dockhand and similar dashboards do) failed. They are now published for linux/amd64 and linux/arm64. ([#9](https://github.com/pawelcel/EasyPDM/issues/9))
+- **Windows installer: PostgreSQL not found.** The installer only looked in `C:\Program Files\PostgreSQL\<version>`, so a PostgreSQL installed into another folder or onto another drive was reported as missing. It now also checks the PostgreSQL installer's registry entries, the PostgreSQL Windows services and the folders on PATH, and when nothing is found it lets you choose `psql.exe` yourself before offering the download page. ([#10](https://github.com/pawelcel/EasyPDM/issues/10))
+
+## [0.9.7]
+
+**In short:** a documentation download is named after what it came from and the day, and its files are no longer sorted into a folder per item.
+
+Update as usual: run the new installer over the old one, or pull the new Docker images. Nothing to change in the database by hand.
+
+### Changed
+- **Name of the documentation ZIP.** "Download documentation" no longer saves every archive as `dokumentacja.zip`: it is named after the item it was downloaded from (number, name and revision, as in its CAD file names) or the project, followed by the date as year-month-day, e.g. `5(Assembly).A 2026-11-25.zip`, so several downloads do not get mixed up and sort by date.
+- **All files on one level.** The archive no longer has a folder per item: every file is at its top, as the CAD add-ons already put the record name into their file names. Two attachments with the same name from different items are kept as `name.ext` and `name (2).ext`.
+
+## [0.9.6]
+
+**In short:** the BOM option of "Download documentation" now shows wherever the button is, not only in the item's panel.
+
+Update as usual: run the new installer over the old one, or pull the new Docker images. Nothing to change in the database by hand.
+
+### Fixed
+- **BOM missing from "Download documentation".** 0.9.5 added the BOM and the aggregated BOM to the dialog only when it was opened from the item's panel; the same button in the bar above the item list and above the project tree still showed the file types alone. All three now open the same dialog, with the BOM options for an assembly.
+
+## [0.9.5]
+
+**In short:** "Download documentation" on an assembly can now put its BOM into the ZIP as well.
+
+Update as usual: run the new installer over the old one, or pull the new Docker images. Nothing to change in the database by hand.
+
+### Added
+- **BOM in "Download documentation".** For an assembly the dialog now also offers the BOM and the aggregated BOM, the same CSV files as under the BOM list, packed into the ZIP next to the attachments. Both are unticked by default, and ticking only a BOM downloads just the CSV, without the attachments.
+
+## [0.9.4]
+
+**In short:** assembly drawings get a parts list. The server now hands the add-ons an assembly's direct components, numbered by their position in the structure in EasyPDM, with their drawing numbers, manufacturer, standard, order numbers and quantities, and [EasyPDM for FreeCAD 0.9.9](https://github.com/pawelcel/EasyPDM-FreeCAD-Addon/releases/tag/v0.9.9) draws them as a table above the processes table and sets the drawing's balloons to the same numbers.
+
+![An assembly drawing in FreeCAD: balloons numbered from the parts list](https://raw.githubusercontent.com/wiki/pawelcel/EasyPDM/images/drawing-sheet-parts-list.png)
+
+Update as usual: run the new installer over the old one, or pull the new Docker images. Nothing to change in the database by hand.
+
+### Added
+- **Parts list for assembly drawings.** The title block data an add-on reads for a drawing now carries an assembly's parts list: its direct components with their number, drawing number, name translations, manufacturer, standard, order numbers 1 and 2 (the same properties as the BOM CSV export) and quantity. The number is the component's position in the assembly's structure in EasyPDM, so a list on the drawing follows the order set there. Five new labels for its headers (number, drawing number, manufacturer / standard, order number, quantity) can be changed under Settings → Language like the others. [EasyPDM for FreeCAD 0.9.9](https://github.com/pawelcel/EasyPDM-FreeCAD-Addon/releases/tag/v0.9.9) draws the list on the sheet and numbers the drawing's balloons from it.
+
+## [0.9.3]
+
+**In short:** a point release with one fix: Duplicate in the form for a new item from CAD now takes the name from the item it copies, not from the CAD file. Alongside it, [EasyPDM for FreeCAD 0.9.5](https://github.com/pawelcel/EasyPDM-FreeCAD-Addon/releases/tag/v0.9.5) opens each component of an assembly in FreeCAD while its form is filled in, so it can be measured, closes it again afterwards with the assembly back in front, and no longer leaves the windows opened for the components' pictures behind. The SolidCraft guide has moved to [the SolidCraft add-on's own wiki](https://github.com/pawelcel/EasyPDM-SolidCraft-Addon/wiki).
+
+Update as usual: run the new installer over the old one, or pull the new Docker images. Nothing to change in the database by hand.
+
+### Fixed
+- **Duplicate takes the name from the item it copies.** Creating an item from a CAD upload with Duplicate filled in the kind, material and the rest from the chosen item but left the name of the CAD file in the Name field. The name now comes from the chosen item too; the hint above the form still says which CAD file the form is for.
+
+## [0.9.2]
+
+**In short:** a point release with two fixes. The drawing preview in the item panel now shows "drawn by" and "approved by" as soon as an item is sent for review or released, instead of the PDF it had loaded before; and the "Add the types the CAD macros use" button in the allowed file types includes SolidCraft's `.sc`. Alongside it, [EasyPDM for FreeCAD 0.9.3](https://github.com/pawelcel/EasyPDM-FreeCAD-Addon/releases/tag/v0.9.3) keeps to the rules of FreeCAD's Addon Index, makes the sheet's SCALE field follow the page's scale and drops the fake bold that showed as doubled lettering in drawing PDFs.
+
+Update as usual: run the new installer over the old one, or pull the new Docker images. Nothing to change in the database by hand.
+
+### Fixed
+- **"Add the types the CAD macros use" left out SolidCraft.** The list in Settings → File storage → Allowed file types did not include `.sc`, the file the SolidCraft companion uploads as an item's CAD file, so a server limited with that button refused every SolidCraft upload. `.sc` is now on the list.
+- **The drawing preview shows the signatures as soon as the item is sent for review or released.** The server writes "drawn by" and "approved by" into the drawing PDF at that moment, but under the same attachment, so the preview in the item panel kept showing the PDF it had loaded before, without them, until the page was reloaded, and a browser could keep the old copy longer still. The attachment list now gives each file a version that changes with its content, the preview puts it into the file's address and reloads, and attachment downloads tell the browser to check for a newer file first.
+
+## [0.9.1]
+
+**In short:** every CAD integration now has a repository and releases of its own: [SolidWorks](https://github.com/pawelcel/EasyPDM-SolidWorks-Addon), [FreeCAD](https://github.com/pawelcel/EasyPDM-FreeCAD-Addon) and [SolidCraft](https://github.com/pawelcel/EasyPDM-SolidCraft-Addon). SolidWorks gets its first add-in, with an EasyPDM tab, a document panel and an Upload that refuses work built on outdated components. The server keeps the version stamp of files the SolidWorks macros copy into its storage, and the tag field of an item suggests the tags already in use. This release attaches only the server installers and the Inventor macros; take each CAD integration from its own release, below.
+
+Update as usual: run the new installer over the old one, or pull the new Docker images. Nothing to change in the database by hand.
+
+### Web app
+
+- **The tag field suggests existing tags.** Clicking into an item's tag field lists the tags already in use (without the ones the item has), narrowing as you type; choosing one adds it at once. A new tag is still added by typing it and pressing Enter.
+
+### SolidWorks: an add-in, released on its own
+
+![The EasyPDM tab in SOLIDWORKS: Upload, Download, Lock and Log in/out](https://raw.githubusercontent.com/pawelcel/EasyPDM-SolidWorks-Addon/v0.9.0/docs/images/ribbon.png)
+
+![SOLIDWORKS with the EasyPDM document panel in the Task Pane](https://raw.githubusercontent.com/pawelcel/EasyPDM-SolidWorks-Addon/v0.9.0/docs/images/panel-part.png)
+
+[**EasyPDM for SolidWorks 0.9.0**](https://github.com/pawelcel/EasyPDM-SolidWorks-Addon/releases/tag/v0.9.0), the first release from [its own repository](https://github.com/pawelcel/EasyPDM-SolidWorks-Addon), with the add-in, the compiled macros and the drawing sheets. Installing step by step, with screenshots: [its wiki](https://github.com/pawelcel/EasyPDM-SolidWorks-Addon/wiki).
+
+- **An EasyPDM tab** in the CommandManager for parts, assemblies and drawings: Upload, Download, Lock and Log in/out.
+- **A document panel** in the Task Pane: the item's record, name, revision, status and who holds the lock; for an assembly every component marked ✓ newest, ⚠ newer file in EasyPDM, • changed here or – not in EasyPDM yet.
+- **Upload refuses work built on outdated files**: when a component has a newer file in EasyPDM, Upload lists them with who uploaded it and when.
+- **Lock and Log in/out are one button each**, shown pressed while you hold the lock or are signed in.
+- **Signing in through the browser** whenever the login is missing or expired, instead of a password typed into SolidWorks.
+- **Fixed:** the macros of EasyPDM 0.9.0 lost their login after signing in through the browser; they kept sending an old cookie from an earlier password login.
+- English, Polish and German, following SOLIDWORKS' own language.
+- **This server release:** files the macros copy into EasyPDM's shared storage keep their version stamp, so the outdated-component check recognises them after SOLIDWORKS saves them again unchanged (`POST /api/items/{id}/attachments/register` takes `contentVersion`).
+
+The SolidWorks macros are no longer attached to EasyPDM releases.
+
+### FreeCAD: unchanged
+
+![The EasyPDM workbench in FreeCAD: its menu, its toolbar and the document panel](https://raw.githubusercontent.com/wiki/pawelcel/EasyPDM-FreeCAD-Addon/images/workbench.png)
+
+[**EasyPDM for FreeCAD 0.9.0**](https://github.com/pawelcel/EasyPDM-FreeCAD-Addon/releases/tag/v0.9.0) stays current and works with EasyPDM 0.9.1. Install or update it through FreeCAD's Addon Manager; where everything is: [its wiki](https://github.com/pawelcel/EasyPDM-FreeCAD-Addon/wiki).
+
+### SolidCraft: released on its own
+
+![SolidCraft's Plugins menu with EasyPDM's Upload, Download, Log in and Log out](https://raw.githubusercontent.com/wiki/pawelcel/EasyPDM/images/solidcraft-plugins-menu.png)
+
+[**EasyPDM for SolidCraft 0.9.0**](https://github.com/pawelcel/EasyPDM-SolidCraft-Addon/releases/tag/v0.9.0), from [its own repository](https://github.com/pawelcel/EasyPDM-SolidCraft-Addon): the same plugin and companion as attached to EasyPDM 0.9.0, nothing to reinstall if you have it. The companion zips are no longer attached to EasyPDM releases. Installing step by step: [SolidCraft](https://github.com/pawelcel/EasyPDM/wiki/SolidCraft) on the wiki.
+
+### Inventor
+
+- **Fixed:** signing in through the browser left the Inventor macros logged out, for the same reason as the SolidWorks macros; they now talk to the server the same way. Log in on a server before 0.9 now says the server is too old, instead of reporting a failed login.
+
+## [0.9.0]
+
+**In short:** EasyPDM moves into the CAD programs themselves. FreeCAD gets an EasyPDM workbench, now in its own repository and released on its own ([EasyPDM for FreeCAD 0.9.0](https://github.com/pawelcel/EasyPDM-FreeCAD-Addon/releases/tag/v0.9.0)), with a document panel that shows which components of an assembly are outdated and an Upload that refuses work built on them. SolidCraft gets Upload, Download, Log in and Log out in its Plugins menu, with assemblies of linked designs. Programs sign in by approving it in the browser instead of typing a password, and the server now remembers every CAD file version an item has had. SolidWorks gets an add-in, released on its own too ([EasyPDM for SolidWorks 0.9.0](https://github.com/pawelcel/EasyPDM-SolidWorks-Addon/releases/tag/v0.9.0)): an EasyPDM tab and the same document panel and outdated-component check as FreeCAD.
+
+![FreeCAD with the EasyPDM workbench: its menu, its toolbar and the document panel](https://raw.githubusercontent.com/wiki/pawelcel/EasyPDM-FreeCAD-Addon/images/workbench.png)
+
+![The FreeCAD document panel for an assembly: one component has a newer file in EasyPDM, and Upload would refuse it](https://raw.githubusercontent.com/wiki/pawelcel/EasyPDM-FreeCAD-Addon/images/panel-assembly.png)
+
+![SolidCraft's Plugins menu and ribbon with EasyPDM's Upload, Download, Log in and Log out](https://raw.githubusercontent.com/wiki/pawelcel/EasyPDM/images/solidcraft-plugins-menu.png)
+
+![SolidWorks with the EasyPDM tab and the document panel in the Task Pane](https://raw.githubusercontent.com/pawelcel/EasyPDM-SolidWorks-Addon/v0.9.0/docs/images/panel-part.png)
+
+![Signing a CAD program in by approving it in the browser, with the same code as the program shows](https://raw.githubusercontent.com/wiki/pawelcel/EasyPDM/images/device-login.png)
+
+The FreeCAD add-on is released on its own: [EasyPDM for FreeCAD 0.9.0](https://github.com/pawelcel/EasyPDM-FreeCAD-Addon/releases/tag/v0.9.0), with [a wiki showing where everything is](https://github.com/pawelcel/EasyPDM-FreeCAD-Addon/wiki). SolidCraft, installed step by step: [SolidCraft](https://github.com/pawelcel/EasyPDM/wiki/SolidCraft) on the wiki (the companion it needs is the `EasyPDM_SolidCraft_Companion` zip below); the other integrations: [CAD Integrations](https://github.com/pawelcel/EasyPDM/wiki/CAD-Integrations). The SolidWorks add-in and its compiled macros come from [EasyPDM for SolidWorks 0.9.0](https://github.com/pawelcel/EasyPDM-SolidWorks-Addon/releases/tag/v0.9.0); the SolidWorks sheet formats and drawing templates (A3, A2, A1) are no longer attached to a release: take them from [templates](https://github.com/pawelcel/EasyPDM-SolidWorks-Addon/tree/v0.9.0/templates) at that version.
+
+### Added
+- **SolidCraft integration: Upload, Download, Log in and Log out in SolidCraft's Plugins menu.** Needs SolidCraft 0.43 or later (0.42 cannot grant a plugin the file access Upload needs). SolidCraft plugins run without network access, so the integration has two parts: an EasyPDM plugin that prepares each action in an outbox folder in Documents (the design as `.sc`, a STEP and a request), and the new EasyPDM companion program on the same computer, which talks to the server the way the FreeCAD and SolidWorks macros do. A new design's item is created or picked in the browser through the same ticket flow; after its first upload the design remembers its item, and SolidCraft's part number and revision show the EasyPDM record name and revision. A released item gets a new revision only with a comment. The design goes up as `<record name>.<revision>.sc` with its STEP, a preview image and the mass. Download picks an item in the browser, saves its current `.sc` in Documents/EasyPDM/designs with the item link written in, and opens it in the running SolidCraft when its control channel is on (Preferences > Assistant > Let AI agents connect). `easypdm-companion setup-solidcraft` prepares the plugin for the computer and `easypdm-companion autostart` starts the companion in the background at login, without a console window, reporting each outcome as a desktop notification; releases carry the companion for Windows and Linux as one self-contained program with the plugin package beside it. SolidCraft has no drawing workspace yet, so there is no title block or drawing PDF for it.
+- **SolidCraft uploads and downloads show in the web app's transfer panel**, file by file and as the assembly's tree, as FreeCAD's and SolidWorks' do.
+- **SolidCraft previews with a transparent background, and the browser brought to the front.** The companion cuts the viewport's gradient out of SolidCraft's preview, so the item looks as one uploaded from FreeCAD on a light or dark theme; and when it hands a request to an EasyPDM tab already open, or opens one in a browser that is running, it brings the browser window up (KWin on KDE, also under Wayland; wmctrl or xdotool under X11; the window API on Windows).
+- **SolidCraft assemblies made of linked designs.** Uploading an assembly first sends each design it links to as an item of its own — a new one is created or picked in the browser as a component, a released one is used as it is — then the assembly, whose BOM gets SolidCraft's quantities. The uploaded copy points at its components under their EasyPDM names, so Download brings the assembly and its linked designs into one folder and the links resolve, also when a component has moved on to a newer revision. Uploading the assembly again finds its components without the browser. Components inside a single design are not split into items.
+- **FreeCAD add-on: an EasyPDM workbench, in its own repository.** Installed from [pawelcel/EasyPDM-FreeCAD-Addon](https://github.com/pawelcel/EasyPDM-FreeCAD-Addon) (Addon Manager custom repository, or the zip in [its 0.9.0 release](https://github.com/pawelcel/EasyPDM-FreeCAD-Addon/releases/tag/v0.9.0)); its own changelog lists the details. Upload, Download, Log in and Log out from the EasyPDM workbench's menu and toolbar, and optionally from a menu in every workbench (off by default, as FreeCAD's Addon Index asks). EasyPDM for FreeCAD now lives and is released in [pawelcel/EasyPDM-FreeCAD-Addon](https://github.com/pawelcel/EasyPDM-FreeCAD-Addon): add it under Edit → Preferences → Addon Manager → Custom repositories and install it from the Addon Manager. Its Upload and Download are the FreeCAD macros, unchanged; the macro files are no longer attached to EasyPDM releases, and running them on their own is no longer a supported way to install. Log in approves the sign-in in the browser (a password login is kept for servers older than 0.9). Menu texts follow FreeCAD's language (English, Polish, German).
+- **SolidWorks: an add-in with an EasyPDM tab**, released on its own as [EasyPDM for SolidWorks 0.9.0](https://github.com/pawelcel/EasyPDM-SolidWorks-Addon/releases/tag/v0.9.0) from [its own repository](https://github.com/pawelcel/EasyPDM-SolidWorks-Addon): Upload, Download, Lock and Log in/out on an EasyPDM tab in the CommandManager, and a document panel in the Task Pane with the item's record, revision, status and lock and, for an assembly, which components are outdated, with an Upload that refuses work built on them, as in FreeCAD. Log in is approved in the browser (`LoginInBrowser` in the Upload macro), so the password never passes through SolidWorks. Without the add-in, the same commands can be put on toolbar buttons from the macros (Tools → Customize → Commands → Macro).
+- **Inventor: log in through the browser.** The Inventor Upload macro has the same `LoginInBrowser` procedure as the SolidWorks one, so Inventor can sign in without the password passing through it.
+- **A link straight to an item.** `/?item=<id>` opens that item in the whole-database view, also after the login screen; the FreeCAD add-on's "Open in browser" uses it.
+- **Programs sign in by approval in the browser instead of a password.** A program asks the server for a sign-in, opens EasyPDM in the browser, and the logged-in person sees which program asks and a code and allows or refuses it; the program then gets its own macro token, listed and revocable under Settings → Users like any macro login. The password never passes through the program. The EasyPDM companion uses it today; the FreeCAD and SolidWorks add-ins are meant to as well.
+- **The server knows every CAD file version an item has had.** Each CAD file upload is recorded, also when a later upload of the same revision replaces the file, and `POST /api/items/cad-versions` tells a CAD program whether its local copy of a component is the current file, an older one (with who uploaded the newer one and when) or one the server has never seen. CAD programs can stamp the file they send (`contentVersion`), so a file saved again unchanged is still recognised; files without a stamp are recognised by their content. The FreeCAD add-on uses it to show which components of an assembly are outdated and to refuse uploading work built on them.
+
+### Fixed
+- **The browser no longer shows the previous version after the server is updated.** The page was sent without caching rules, so browsers kept the old one for hours on their own reckoning (seen as an "Open in browser" link from a CAD program landing on the start screen). The page is now checked on every load, while the bundle files, whose names change with every build, are kept for good.
+
+## [0.8.2]
+
+**In short:** SolidWorks gets the same EasyPDM drawing sheet as FreeCAD — A3, A2 and A1 formats with the title block, processes and revision tables and the company logo filled in on upload. "Drawn by" and "approved by" now come from the server: whoever sends a drawing for review and whoever releases it are written into its PDF at that moment, for FreeCAD and SolidWorks alike. An administrator can limit which file types the server accepts and how large each may be, and an item's History shows who changed its name, properties and tags. Drawing sheets are complete for FreeCAD and SolidWorks; there is no Inventor version for now.
+
+![SolidWorks drawing with the EasyPDM title block: processes table, company logo, and "drawn by" / "approved by" stamped by the server](https://raw.githubusercontent.com/wiki/pawelcel/EasyPDM/images/solidworks-sheet-title-block.png)
+
+![The whole EasyPDM A3 sheet in SolidWorks, with the revision table in the top-right corner](https://raw.githubusercontent.com/wiki/pawelcel/EasyPDM/images/solidworks-sheet-a3.png)
+
+### Added
+- **Drawing sheets with a title block filled in from EasyPDM, in SolidWorks.** A one-time setup macro, EasyPDMSheetFormat, draws the EasyPDM A3, A2 or A1 sheet format — the same frame, grid references and title block as in FreeCAD — and saves it as a sheet format and a drawing template. The SolidWorks Upload macro then fills in the title block of a drawing that uses it before saving and sending it: drawn by and approved by with dates, name with translations, drawing number, revision, material, mass, company, labels in the project's main language, a processes table above the title block, a revision table in the top-right corner and the company logo. Running Upload again replaces its own tables and logo and leaves the rest of the drawing alone. The finished sheet formats and drawing templates (A3, A2, A1) are attached to the release, so the setup macro is optional. That makes drawing sheets complete for FreeCAD and SolidWorks; there will be no Inventor version for now, as there is no Inventor licence to develop and test it on.
+- **Sending an item for review writes "drawn by" into its drawing PDF, and releasing it writes "approved by".** Drawn by is whoever sends the current revision for review — the person who finished the drawing answers for it, not whoever exported it first — and approved by whoever releases it, each with the date of that moment. Neither is known when the drawing is uploaded, and a released item cannot be uploaded again, so the server writes them into the item's PDF at the status change, components moved along with an assembly included; the FreeCAD and SolidWorks Upload macros no longer fill in drawn by. Only a PDF the Upload macro exported from an EasyPDM A3, A2 or A1 sheet is touched (the macros now mark it as such); the stamped PDF replaces the original, whatever the fields showed is painted over, and any other PDF is left as it is. A PDF that cannot be stamped does not stop the status change.
+- **Allowed file types, each with its own size limit.** Settings → File storage → Allowed file types lets an administrator list the extensions the server accepts, each with a limit in MB or none; with an empty list every file is accepted as before. Any other type is refused, and so is a file over its type's limit, in every place that stores a file — CAD macro uploads, attachments, project and client documents — and an oversized upload is stopped before it is written to disk. A button adds the types the CAD macros send, and the page warns when one of them is missing. The backup restore is not limited.
+- **An item's History now shows who changed its name, properties and tags, with the value before and after.** Each write and its history row go in one statement or one transaction, so neither lands without the other. Only a real change is recorded: properties are compared as `jsonb` (1.50 equals 1.5), so the mass and material a CAD macro sends on every save add nothing, and the price signature the server stamps (`priceBy`) is not a change of its own. Re-adding a tag the item has, removing one it lacks, removing a missing property or renaming to the same name add nothing either. An administrator deleting a tag from the whole database (Settings) leaves a "tag removed" line on every item that had it. Long values are cut at 60 characters in the panel. Properties appear under the names the item form uses (Material, Kind, Processes…), processes as what was added, changed or removed, and name translations as language codes with the names.
+
+### Changed
+- **The FORMAT field of the drawing title block lines up with the logo square above it and shows the sheet size larger.** Its left edge moved 1 mm right, in line with the logo's, and "A3" / "A2" / "A1" is set at 5 mm instead of 3.5 so it fills the field; the REVISION field beside it is 1 mm wider. Applies to the FreeCAD templates and the SolidWorks sheet format alike; an existing drawing picks it up when FreeCAD Upload or Download refreshes its sheet, a SolidWorks sheet format when EasyPDMSheetFormat is run again.
+- **Settings → File storage is split into separate panels.** Location, allowed file types, backup and restore, automatic backup and the danger zone each get their own panel instead of one long box, and the danger zone has a red outline; its description now names every category it can clear, processes and company included.
+
+### Fixed
+- **Uploading a part or assembly from SolidWorks or Inventor no longer replaces the drawing PDF.** The macros asked whether to export a PDF for a part or assembly too, and a yes saved a picture of the 3D view into the item's PDF slot — the one that holds the drawing. A PDF is now exported only when a drawing is uploaded; the question is gone for parts and assemblies, and a PDF ticked in the browser form for them is skipped.
+- **The start-up migration lock is released by hand.** `pg_advisory_lock` belongs to the database session, and a pooled connection keeps its session when it is closed: Npgsql resets it only when that connection is next rented. The lock therefore stayed held on an idle pooled connection, and the next start in the same process (or a second instance beside a running one) waited on it until the command timeout and failed.
+
+### Security
+- **Browser sessions are stored as a SHA-256 of their token, like CAD macro tokens.** The `sessions` table held the cookie's token as it is, so anyone who could read the table — a backup copy, read-only database access, a dump — could sign in as every logged-in user. Migration 073 hashes existing sessions in place, so nobody is signed out.
+
+## [0.8.1]
+
+![The EasyPDM title block in FreeCAD, filled in from EasyPDM: name with translations, processes, people and dates, company logo](https://raw.githubusercontent.com/wiki/pawelcel/EasyPDM/images/drawing-sheet-title-block.png)
+
+### Added
+- **Drawing sheets with a title block filled in from EasyPDM, in FreeCAD.** New EasyPDM sheets in A3, A2 and A1 landscape (ISO 5457 frame with grid references, the same title block on each) show drawn by and approved by with dates for the current revision, the name with its translations in multilingual projects, drawing number, revision, material, mass, company name and logo, scale and sheet number, a processes table above the title block and a revision table in the top-right corner. The FreeCAD Upload macro fills it in before saving and sending, so the CAD file and the PDF in EasyPDM carry the current title block, and for a document's ordinary TechDraw page asks on every upload whether to put the sheet on it (its views stay); the Download macro refreshes it after opening, which is how the approval reaches a drawing sent before release. Labels follow the project's main language and can be changed under Settings → Language → Labels in documents, in a new Drawing title block group. An empty sheet can be inserted by hand in TechDraw (the templates are attached to the release), and custom templates work when their fields use the same pdm_* names.
+- **The item panel shows who did what, not only when.** A CAD file, drawing, PDF, STEP or other attachment shows who uploaded it next to its date and size, each revision comment shows who opened the revision and when, and the price shows who entered it ("Price entered on: 2026-11-12 by Anna Nowak"). Names are first and last name, or the display name on accounts that do not have them yet. Files sent before this update get their uploader from the item's history; the price gets a name the next time it is changed. The item's History list uses first and last name too, instead of the display name.
+
+## [0.8]
+
+_0.8 will get point releases (0.8.x) as drawing sheets — title block templates filled in from EasyPDM — are created._
+
+**In short:** 0.8 is a development release that lays the groundwork for drawing title blocks filled in from EasyPDM. It adds:
+
+- **Processes** — a catalog of what is done to a part or assembly (cutting, bending, welding, hardening, painting…), picked per item and shown in the BOM and its CSV exports.
+- **Documentation in several languages** — company documentation languages, a main language per project, multilingual projects, and translated item names, processes and BOM headers.
+- **Title block data** — users' first and last names, a Company page with name and logo, and document labels translated per language.
+- **Administrator control** — optional admin-only releasing and admin-only catalog editing, tag management across the whole database, and revocable login tokens for CAD macros.
+- **Safety and reliability** — assembly structure locked outside In progress, names locked once a CAD file uses them, backups and restores that work across servers and large storage, and stronger password rules.
+
+Details of every change follow.
+
+### Added
+- **CAD macros log in with their own revocable token.** Each macro login (FreeCAD, SolidWorks, Inventor) now gets a separate token instead of a browser session; Settings → Users lists the logged-in macros with when each was last used and can sign out any of them, and changing a user's password signs out all their macros. Opening the browser from a macro starts its own browser session. The updated macros fall back to the old login on a server older than 0.8, and older macros keep working with this server.
+- **Items in progress get translations for processes picked before 0.8.** An update migration adds the catalog's translations to their processes; released items are left as they were.
+- **A process picked in an item can be refreshed from the catalog.** When the catalog has a newer description or new translations, a refresh button appears next to the process in an item that is In progress; released items keep their specification.
+- **Processes: a catalog of what is done to a part or assembly, picked in manufactured items.** A new Processes menu holds the company's processes — laser cutting, bending, welding, hardening — each with a description and whether it applies to parts, assemblies or both. The same name can appear several times with different descriptions, e.g. hardening to 50 HRC and induction hardening. A manufactured part or assembly picks any number of them, or none: click the field to choose from the list or type to narrow it by name and description, and the picks are listed under the field with their descriptions, each with an × to remove it. The item keeps the name and description it picked, so a released item keeps its specification when the catalog changes. They can be picked already when creating an item, appear as a column in the BOM and in both CSV exports, and the catalog has its own category when clearing the database in Settings. The Processes view can be filtered by text and by whether a process applies to parts or assemblies.
+- **Documentation languages, separate from the interface language.** Settings → Language lists the languages the company documents in, each with a full name and a code of up to three capital letters, and sets the default documentation language. It starts with English (default) and Polish; administrators edit the list, and a language still used in a project or holding a process's only name cannot be deleted.
+- **Projects have a main language and can be multilingual.** The project properties pick the main documentation language — the default one for a new project — and, when the project is marked multilingual, the languages its documentation is written in. The add-item dialog names the project's language in its title, e.g. "Add item (Polish)".
+- **Processes in every documentation language.** A button next to each process opens its translations: the default-language version on top and one other language at a time below, picked from a list that shows which are translated. The catalog shows processes in the default documentation language, switching with it, and marks those still without a translation; name fields suggest existing names in the same language.
+- **An item shows its processes in its project's main language.** A process picked in a part or assembly keeps its name and description in every language, so the item panel, the BOM and both CSV exports follow the project's main language, while a released item still keeps the specification it was released with.
+- **Part and assembly names can be translated.** A button left of the name field opens the name's translations, offering the project's languages in a multilingual project. When adding an item, the name field suggests names existing parts or assemblies have in the project's language, and picking one brings its translations along.
+- **Company name and logo in the settings.** A new Settings → Company page, for administrators, holds the company name and a logo (PNG or JPEG, up to 2 MB) for the drawing title block the CAD macros will fill in; the logo is stored in the database, so every backup includes it, and clearing the database in Settings has it as a category of its own.
+- **Users have a first and last name.** They are required for a new account and can be filled in on existing ones through a new edit button in Settings → Users, which marks accounts still missing them; the display name stays separate.
+- **Tags can be deleted from the whole database.** Removing a tag from an item left the tag itself behind for good, in the suggestions and the Whole database filter, even when no item carried it any more. Settings → Tags, for administrators, lists every tag with how many items carry it, can show only the unused ones, and deletes a tag from all items at once, released ones included, after a confirmation that says how many items it is on.
+- **An option to let only administrators change the catalogs.** Settings → Users has a second switch, off by default: when it is on, Materials, Processes, Manufacturers and Clients can be changed only by an administrator, while everyone still browses them and picks from them when describing items. The server refuses the change, not just the page, and every catalog view hides its editing controls from ordinary users.
+- **An option to let only administrators release items.** Settings → Users has a new switch, off by default: when it is on, the "Released" status can be set only by an administrator, so an author sends an item for review and someone with the rights releases it. For other users the button is greyed out with an explanation, and the server refuses the change too, also when it comes from a CAD macro or with an assembly's components. Items already released stay released. Inspired by @research655 (Spark Robotic), who added this rule in their fork.
+
+### Changed
+- **A restore that reports database errors no longer replaces the files.** The database and the file storage could otherwise come from different moments; the errors are shown, and restoring again with "Replace files despite errors" ticked replaces them.
+- **The whole database list shows the first 500 matching items.** A note asks to narrow the search or filters when more match, instead of loading every item at once; the CAD macros and pickers still get the full list.
+- **New passwords must be at least 8 characters long.** It applies when creating an account and when changing a password; existing passwords, including the default admin/admin, keep working until changed.
+- **An assembly's structure can only be changed while it is In progress.** Adding, detaching, reordering or changing the quantity of components of an assembly in review, released or cancelled is refused, like its name and properties; setting it back to In progress starts a new revision. A released item can still be added as a component of an assembly in progress.
+- **Server error messages are in English.** Messages returned by the server — shown in the web application and in the CAD macros — and the server logs were in Polish whatever the interface language; they are now in English everywhere.
+- **A new project's main language is chosen when creating it.** The New project dialog has the language list, preset to the default documentation language, so the first items are described in the right language without a trip to the project properties.
+- **BOM CSV column headers follow the project's main language and can be translated in the settings.** They were always Polish; the export now takes them from a new Labels in documents section under Settings → Language, with built-in Polish, English and German that an administrator can change, and any other documentation language can be given its own (English until then). The columns and their order are unchanged.
+- **Assemblies have an Additional information field, like parts, instead of the key-value list.** The list of free keys and values left it unclear what to put there. Every assembly kind now shows Mass and Additional information; the key-value list appears only on an assembly that already has keys typed into it, so nothing entered before is hidden.
+- **Several tags can be picked at once in the whole-database search.** The tag filter took only one; it now keeps the list open for ticking more, and shows the items that carry all the ticked tags, the same way the other filters narrow the list. Saved filters with a single tag still load.
+- **An item's name can no longer be changed once it has a file in a dedicated slot**, just like its kind. The name is part of the CAD file's name, e.g. `C0005(plate).A.sldprt`, so a new name would no longer match the file on disk or what the CAD macros look for. The field is greyed out with an explanation, and the server refuses the change. Items created without the name in their record name, e.g. `C0005.A.sldprt`, can still be renamed.
+
+### Fixed
+- **Backups of large file storage work.** The backup and the documentation download were built in memory, so storage over about 2 GB failed and smaller ones took as much RAM as they weighed; both are now written to a temporary file and streamed.
+- **Searching the whole database matches values, not property names.** Typing a word such as "name" or "rodzaj" returned almost every item, because the search looked through the raw property text including its keys.
+- **Changing a password signs out the account's other sessions.** A password changed by the user keeps only the session it was changed from, and one set by an administrator signs the user out everywhere, so a session taken over earlier stops working.
+- **Failed logins no longer add up over months.** Ten mistyped passwords spread over a long time locked the account like ten tries in a minute; the count now restarts after a quiet period.
+- **An item can no longer be added under an assembly in a project the user cannot access.** Creating an item without a project but with a parent skipped the check on the parent's project.
+- **Clearing the projects also removes tags no item uses.** They stayed in the suggestions and the search filter of an empty database.
+- **Restoring a backup works in Docker and native installs.** It logged in to the database as `postgres` without a password, a role those deployments do not have; it now uses the application's own database account, and a backup from another installation, owned by a different role, restores cleanly.
+- **A restored backup from an older version works without a restart.** The database is brought up to date right after restoring instead of at the next start, which left the program failing on missing columns until then.
+- **Files open after restoring a backup on a different server.** The backup now records where its file storage was, and restoring points every file at this server's storage, so files no longer return "not found" when the storage folder differs; older backups are matched file by file.
+- **Moving the file storage keeps project documents and client verification files.** Order documents (quotes, confirmations) and files attached to client verifications were left pointing at the old, deleted location after moving the storage in Settings.
+- **A tag with a slash in its name can be removed from an item.** Removing a tag such as `a/b` did nothing, because the slash arrived encoded in the address and matched no tag; it is now removed like any other.
+- **A link straight to an administrator's settings page opens that page.** Opening or refreshing an address such as `?view=settings&section=users` sent an administrator to Appearance, because the page checked the rights before it knew who was logged in. Ordinary users are still sent to Appearance.
+
+## [0.7.3]
+
+### Fixed
+- **The FreeCAD macro always uploads over HTTP, so a server on another machine works.** It asked the server where its storage was and took that path for a shared disk. With FreeCAD on Windows and the server in Docker it created the folder locally and copied the file there, so the upload ended in an error, and sending the same revision again reported success with nothing sent. Earlier revisions stay as before, and a repeated upload still replaces only its own revision.
+- **A failed upload of the main file no longer leaves the progress panel spinning.** The FreeCAD macro stopped with the error only in the Report View, while the panel kept showing the file as being sent and no report reached the notifications. The file is now marked red, the run closes with its report, and a window in FreeCAD, brought to the front, says what went wrong.
+- **Dates follow the language of the interface.** They were always in the Polish format, also in English and German.
+
 ## [0.7.2]
 
 ### Added

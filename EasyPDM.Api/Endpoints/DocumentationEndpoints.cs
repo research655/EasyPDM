@@ -29,9 +29,13 @@ static class DocumentationEndpoints
             return Results.Ok(extensions);
         });
 
-        // GET /api/items/{id}/documentation?ext=txt&ext=pdf — bez "ext" pobiera wszystkie
-        // rozszerzenia. Odczyt, świadomie otwarty dla KAŻDEGO zalogowanego użytkownika.
-        app.MapGet("/api/items/{id:guid}/documentation", async (Guid id, string[]? ext, HttpContext ctx) =>
+        // GET /api/items/{id}/documentation?ext=txt&ext=pdf&bom=full&bom=aggregated — bez "ext"
+        // pobiera wszystkie rozszerzenia. "bom" dokłada do archiwum (w jego korzeń) te same CSV,
+        // co /bom/csv ("full") i /bom/aggregated-csv ("aggregated"); gdy podano "bom", a nie
+        // podano "ext", archiwum zawiera tylko BOM — w przeciwnym razie odznaczenie wszystkich
+        // rozszerzeń w oknie i zostawienie BOM-u pobierałoby wszystkie załączniki.
+        // Odczyt, świadomie otwarty dla KAŻDEGO zalogowanego użytkownika (jak BOM).
+        app.MapGet("/api/items/{id:guid}/documentation", async (Guid id, string[]? ext, string[]? bom, string? date, HttpContext ctx) =>
         {
             await using var conn = new NpgsqlConnection(connectionString);
             await conn.OpenAsync();
@@ -39,12 +43,22 @@ static class DocumentationEndpoints
             if (!await ItemExistsAsync(conn, id))
                 return Results.NotFound();
 
-            var itemIds = await GetSelfAndDescendantIdsAsync(conn, id);
-            var zip = await BuildZipAsync(conn, itemIds, ext);
-            if (zip is null)
-                return Results.BadRequest("Brak załączników pasujących do wybranych rozszerzeń.");
+            var extraFiles = new List<(string Name, byte[] Bytes)>();
+            if (bom is { Length: > 0 })
+            {
+                if (bom.Contains("full", StringComparer.OrdinalIgnoreCase))
+                    extraFiles.Add(await BomEndpoints.BomCsvAsync(conn, id));
+                if (bom.Contains("aggregated", StringComparer.OrdinalIgnoreCase))
+                    extraFiles.Add(await BomEndpoints.AggregatedBomCsvAsync(conn, id));
+            }
+            var attachmentsWanted = ext is { Length: > 0 } || bom is not { Length: > 0 };
 
-            return Results.File(zip, "application/zip", "dokumentacja.zip");
+            var itemIds = attachmentsWanted ? await GetSelfAndDescendantIdsAsync(conn, id) : new List<Guid>();
+            var zip = await BuildZipAsync(conn, itemIds, ext, extraFiles);
+            if (zip is null)
+                return Results.BadRequest("No attachments match the selected extensions.");
+
+            return Results.File(TempFiles.OpenDeleteOnClose(zip), "application/zip", ZipFileName(await ItemRecordNameAsync(conn, id), date));
         });
 
         // GET /api/projects/{projectId}/documentation/extensions
@@ -64,7 +78,7 @@ static class DocumentationEndpoints
         });
 
         // GET /api/projects/{projectId}/documentation?ext=txt&ext=pdf
-        app.MapGet("/api/projects/{projectId:guid}/documentation", async (Guid projectId, string[]? ext, HttpContext ctx) =>
+        app.MapGet("/api/projects/{projectId:guid}/documentation", async (Guid projectId, string[]? ext, string? date, HttpContext ctx) =>
         {
             await using var conn = new NpgsqlConnection(connectionString);
             await conn.OpenAsync();
@@ -77,14 +91,57 @@ static class DocumentationEndpoints
             var itemIds = await GetProjectItemIdsAsync(conn, projectId);
             var zip = await BuildZipAsync(conn, itemIds, ext);
             if (zip is null)
-                return Results.BadRequest("Brak załączników pasujących do wybranych rozszerzeń.");
+                return Results.BadRequest("No attachments match the selected extensions.");
 
-            return Results.File(zip, "application/zip", "dokumentacja.zip");
+            return Results.File(TempFiles.OpenDeleteOnClose(zip), "application/zip", ZipFileName(await ProjectNameAsync(conn, projectId), date));
         });
     }
 
+    // The archive is named after what it was downloaded from -- the item's record name with
+    // its revision ("5(Assembly).A", as in its file names) or the project's name
+    // -- and the day as yyyy-MM-dd, so several downloads do not all arrive as
+    // "dokumentacja.zip" and get mixed up, and they sort by date. The day comes from the browser
+    // ("date", the user's own time zone); anything not shaped yyyy-MM-dd is replaced by the
+    // server's. Characters Windows does not allow in a file name become "-".
+    private static string ZipFileName(string? baseName, string? date)
+    {
+        var day = date is not null && System.Text.RegularExpressions.Regex.IsMatch(date, @"^\d{4}-\d{2}-\d{2}$")
+            ? date
+            : DateTime.Now.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+        var name = string.IsNullOrWhiteSpace(baseName) ? "documentation" : baseName.Trim();
+        var invalid = Path.GetInvalidFileNameChars().Concat(new[] { '\\', '/', ':', '*', '?', '"', '<', '>', '|' }).ToHashSet();
+        string Clean(string s) => new string(s.Select(c => invalid.Contains(c) || char.IsControl(c) ? '-' : c).ToArray()).Trim();
+        return $"{Clean(name)} {Clean(day)}.zip";
+    }
+
+    private static async Task<string?> ItemRecordNameAsync(NpgsqlConnection conn, Guid id)
+    {
+        await using var cmd = new NpgsqlCommand("""
+            SELECT item_number, item_number_prefix, item_number_digits, item_number_with_name, file_name, revision_number
+            FROM items WHERE id = @id;
+            """, conn);
+        cmd.Parameters.AddWithValue("id", id);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        if (!await reader.ReadAsync()) return null;
+        // The same as the item's CAD file names: record name and revision, "5(Assembly).A".
+        var recordName = ItemNumbering.RecordName(
+            reader.IsDBNull(0) ? null : reader.GetInt32(0),
+            reader.IsDBNull(1) ? null : reader.GetString(1),
+            reader.IsDBNull(2) ? null : reader.GetInt32(2),
+            reader.IsDBNull(3) ? null : reader.GetBoolean(3),
+            reader.GetString(4));
+        return reader.IsDBNull(5) ? recordName : $"{recordName}.{RevisionLabeling.Label(reader.GetInt32(5))}";
+    }
+
+    private static async Task<string?> ProjectNameAsync(NpgsqlConnection conn, Guid projectId)
+    {
+        await using var cmd = new NpgsqlCommand("SELECT name FROM projects WHERE id = @id;", conn);
+        cmd.Parameters.AddWithValue("id", projectId);
+        return await cmd.ExecuteScalarAsync() as string;
+    }
+
     private static IResult AccessForbidden() =>
-        Results.Text("Brak dostępu do tego projektu.", statusCode: StatusCodes.Status403Forbidden);
+        Results.Text("You do not have access to this project.", statusCode: StatusCodes.Status403Forbidden);
 
     private static async Task<bool> HasProjectAccessAsync(NpgsqlConnection conn, HttpContext ctx, Guid projectId)
     {
@@ -172,12 +229,16 @@ static class DocumentationEndpoints
     }
 
     // Zwraca bajty gotowego ZIP-a albo null, jeśli nie znaleziono żadnego pasującego pliku
-    // (pusty "ext" = wszystkie rozszerzenia). Wewnątrz ZIP-a każdy załącznik trafia do
-    // folderu nazwanego numerem/nazwą elementu, do którego jest podpięty — dzięki temu
-    // pliki o tej samej nazwie z różnych elementów się nie nadpisują.
-    private static async Task<byte[]?> BuildZipAsync(NpgsqlConnection conn, List<Guid> itemIds, string[]? extensionFilter)
+    // (pusty "ext" = wszystkie rozszerzenia). Wszystkie pliki leżą w jednym katalogu
+    // archiwum; powtórzona nazwa dostaje " (2)", więc nic się nie nadpisuje.
+    // Zwraca ścieżkę gotowego archiwum w katalogu tymczasowym (zob. TempFiles) albo null, gdy nic
+    // nie pasowało do filtra. Wywołujący wysyła je strumieniem, który usuwa plik po wysłaniu.
+    // "extraFiles" (np. CSV z BOM-em) trafiają do korzenia archiwum, przed załącznikami.
+    private static async Task<string?> BuildZipAsync(NpgsqlConnection conn, List<Guid> itemIds, string[]? extensionFilter,
+        List<(string Name, byte[] Bytes)>? extraFiles = null)
     {
-        if (itemIds.Count == 0)
+        extraFiles ??= new List<(string Name, byte[] Bytes)>();
+        if (itemIds.Count == 0 && extraFiles.Count == 0)
             return null;
 
         const string sql = """
@@ -195,45 +256,60 @@ static class DocumentationEndpoints
             ? extensionFilter.Select(e => e.TrimStart('.').ToLowerInvariant()).ToHashSet()
             : null;
 
-        using var memoryStream = new MemoryStream();
+        var zipPath = TempFiles.NewPath("pdm_docs", ".zip");
         var wroteAny = false;
-        using (var archive = new ZipArchive(memoryStream, ZipArchiveMode.Create, leaveOpen: true))
+        try
         {
-            var usedEntryNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-            await using var reader = await cmd.ExecuteReaderAsync();
-            while (await reader.ReadAsync())
+            await using (var zipFile = new FileStream(zipPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 81920, FileOptions.Asynchronous))
+            using (var archive = new ZipArchive(zipFile, ZipArchiveMode.Create))
             {
-                var attachmentFileName = reader.GetString(0);
-                var attachmentPath = reader.GetString(1);
-                var itemNumber = reader.IsDBNull(2) ? (int?)null : reader.GetInt32(2);
-                var itemNumberPrefix = reader.IsDBNull(3) ? "" : reader.GetString(3);
-                var itemName = reader.GetString(4);
-                var itemNumberDigits = reader.IsDBNull(5) ? (int?)null : reader.GetInt32(5);
-                var itemNumberWithName = reader.IsDBNull(6) ? (bool?)null : reader.GetBoolean(6);
+                var usedEntryNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-                var extension = Path.GetExtension(attachmentFileName).TrimStart('.').ToLowerInvariant();
-                if (wantedExtensions is not null && !wantedExtensions.Contains(extension))
-                    continue;
-                if (!File.Exists(attachmentPath))
-                    continue;
+                foreach (var (name, bytes) in extraFiles)
+                {
+                    var extraEntry = archive.CreateEntry(MakeUniqueEntryName(SanitizeSegment(name), usedEntryNames), CompressionLevel.Fastest);
+                    await using var extraStream = extraEntry.Open();
+                    await extraStream.WriteAsync(bytes);
+                    wroteAny = true;
+                }
 
-                var folderName = SanitizeSegment(ItemNumbering.RecordName(
-                    itemNumber, itemNumberPrefix, itemNumberDigits, itemNumberWithName, itemName));
-                var entryName = MakeUniqueEntryName($"{folderName}/{SanitizeSegment(attachmentFileName)}", usedEntryNames);
+                await using var reader = await cmd.ExecuteReaderAsync();
+                while (await reader.ReadAsync())
+                {
+                    var attachmentFileName = reader.GetString(0);
+                    var attachmentPath = reader.GetString(1);
 
-                var entry = archive.CreateEntry(entryName, CompressionLevel.Fastest);
-                await using var entryStream = entry.Open();
-                await using var fileStream = File.OpenRead(attachmentPath);
-                await fileStream.CopyToAsync(entryStream);
-                wroteAny = true;
+                    var extension = Path.GetExtension(attachmentFileName).TrimStart('.').ToLowerInvariant();
+                    if (wantedExtensions is not null && !wantedExtensions.Contains(extension))
+                        continue;
+                    if (!File.Exists(attachmentPath))
+                        continue;
+
+                    // Everything on one level: the files the CAD add-ons upload already carry the
+                    // record name ("13(Assem1).A.pdf"), and a folder per item made people dig.
+                    // Two attachments with the same name get " (2)" (MakeUniqueEntryName).
+                    var entryName = MakeUniqueEntryName(SanitizeSegment(attachmentFileName), usedEntryNames);
+
+                    var entry = archive.CreateEntry(entryName, CompressionLevel.Fastest);
+                    await using var entryStream = entry.Open();
+                    await using var fileStream = File.OpenRead(attachmentPath);
+                    await fileStream.CopyToAsync(entryStream);
+                    wroteAny = true;
+                }
             }
+        }
+        catch
+        {
+            TempFiles.TryDelete(zipPath);
+            throw;
         }
 
         if (!wroteAny)
+        {
+            TempFiles.TryDelete(zipPath);
             return null;
-
-        return memoryStream.ToArray();
+        }
+        return zipPath;
     }
 
     private static string SanitizeSegment(string segment) => segment.Replace('/', '-').Replace('\\', '-').Trim();
