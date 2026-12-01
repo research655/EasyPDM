@@ -447,6 +447,24 @@ while unused or after the item was deleted); 404 for a number the vault never is
 `POST /api/projects/{projectId}/nodes` and `POST /api/nodes` take an optional `partNumber`; the
 create answer and `GET /api/items/{id}` return it. A create without one works as before.
 
+A number's kind must fit the item type (`docs/DECISIONS.md` V-019, D10a): `PRT`, `CBL` and `WIR`
+go on parts, `SUB` and `ASY` on assemblies. The `items_part_number_kind` check
+(`db/migrations/088_part_number_kind.sql`) holds every writer to it; the create answers 400 with
+the kinds the item type takes.
+
+Instead of a `partNumber`, the web app sends `partNumberKind` (V-017): the item takes the next
+number of that kind for the logged-in user, in the same transaction, so a refused create uses no
+number (409 when the kind has none left; 400 for both fields at once or a kind that does not fit).
+The web form shows the kind for made parts and assemblies and lets the user change it; an
+optional file suggests it (`.harness` a cable; `.nc`, G-code and sliced files a part; PDF, DXF and
+STEP keep the current type) and is attached to the new item. Duplicating a numbered item gives
+the copy the next number of the same kind.
+
+Where an item has a vault number, `ItemNumbering.Label` and `RecordName` use it in place of the
+prefix-plus-count number, so every answer's `itemNumberLabel` and `recordName` (tree, lists, BOM,
+where used, title block, CSV, notifications) show `PRT-0012`; the upstream `item_number` stays
+on the item and the search finds both.
+
 Drawings are skipped entirely, material is written for Parts only (an Assembly has none of
 its own), and a mass that is empty or not a plain number is logged and skipped — it is
 normalized to digits and one decimal point first, since it can arrive with a unit and a

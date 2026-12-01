@@ -46,7 +46,8 @@ static class MyWorkEndpoints
             // Assemblies to show: all with people on them in a project I lead, mine elsewhere.
             var assemblies = new List<(Guid Id, Guid ProjectId, string Label, string? Number, string Name, int? Revision)>();
             await using (var cmd = new NpgsqlCommand("""
-                SELECT i.id, i.project_id, i.item_number, i.item_number_prefix, i.item_number_digits, i.item_number_with_name, i.file_name, i.revision_number
+                SELECT i.id, i.project_id, i.item_number, i.item_number_prefix, i.item_number_digits, i.item_number_with_name, i.file_name, i.revision_number,
+                       i.part_number
                 FROM items i
                 WHERE i.item_type = 'assembly' AND i.project_id = ANY(@projects)
                   AND (EXISTS (SELECT 1 FROM item_assignees a WHERE a.item_id = i.id AND a.user_id = @me)
@@ -63,9 +64,10 @@ static class MyWorkEndpoints
                     int? number = reader.IsDBNull(2) ? null : reader.GetInt32(2);
                     string? prefix = reader.IsDBNull(3) ? null : reader.GetString(3);
                     int? digits = reader.IsDBNull(4) ? null : reader.GetInt32(4);
+                    string? partNumber = reader.IsDBNull(8) ? null : reader.GetString(8);
                     assemblies.Add((reader.GetGuid(0), reader.GetGuid(1),
-                        ItemNumbering.RecordName(number, prefix, digits, reader.IsDBNull(5) ? null : reader.GetBoolean(5), reader.GetString(6)),
-                        ItemNumbering.Label(number, prefix, digits), reader.GetString(6),
+                        ItemNumbering.RecordName(partNumber, number, prefix, digits, reader.IsDBNull(5) ? null : reader.GetBoolean(5), reader.GetString(6)),
+                        ItemNumbering.Label(partNumber, number, prefix, digits), reader.GetString(6),
                         reader.IsDBNull(7) ? null : reader.GetInt32(7)));
                 }
             }
@@ -302,11 +304,12 @@ static class MyWorkEndpoints
     private static async Task<string> ItemLabelAsync(NpgsqlConnection conn, Guid itemId)
     {
         await using var cmd = new NpgsqlCommand(
-            "SELECT item_number, item_number_prefix, item_number_digits, item_number_with_name, file_name FROM items WHERE id = @id;", conn);
+            "SELECT item_number, item_number_prefix, item_number_digits, item_number_with_name, file_name, part_number FROM items WHERE id = @id;", conn);
         cmd.Parameters.AddWithValue("id", itemId);
         await using var reader = await cmd.ExecuteReaderAsync();
         if (!await reader.ReadAsync()) return "";
         return ItemNumbering.RecordName(
+            reader.IsDBNull(5) ? null : reader.GetString(5),
             reader.IsDBNull(0) ? null : reader.GetInt32(0), reader.IsDBNull(1) ? null : reader.GetString(1),
             reader.IsDBNull(2) ? null : reader.GetInt32(2), reader.IsDBNull(3) ? null : reader.GetBoolean(3), reader.GetString(4));
     }

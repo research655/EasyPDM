@@ -69,7 +69,7 @@ static class TitleBlockEndpoints
             await using (var cmd = new NpgsqlCommand("""
                 SELECT i.item_type, i.file_name, i.status, i.revision_number, i.project_id, i.properties,
                        i.item_number, i.item_number_prefix, i.item_number_digits, i.item_number_with_name,
-                       l.id, l.code, COALESCE(p.multilingual, false)
+                       l.id, l.code, COALESCE(p.multilingual, false), i.part_number
                 FROM items i
                 LEFT JOIN projects p ON p.id = i.project_id
                 LEFT JOIN project_languages l ON l.id = COALESCE(p.main_language_id, default_project_language_id())
@@ -86,10 +86,9 @@ static class TitleBlockEndpoints
                 revisionNumber = r.IsDBNull(3) ? null : r.GetInt32(3);
                 projectId = r.IsDBNull(4) ? null : r.GetGuid(4);
                 properties = JsonDocument.Parse(r.GetFieldValue<string>(5)).RootElement.Clone();
-                recordName = r.IsDBNull(6)
-                    ? fileName
-                    : ItemNumbering.RecordName(r.GetInt32(6), r.IsDBNull(7) ? null : r.GetString(7),
-                        r.IsDBNull(8) ? null : r.GetInt32(8), r.IsDBNull(9) ? null : r.GetBoolean(9), fileName);
+                recordName = ItemNumbering.RecordName(r.IsDBNull(13) ? null : r.GetString(13),
+                    r.IsDBNull(6) ? null : r.GetInt32(6), r.IsDBNull(7) ? null : r.GetString(7),
+                    r.IsDBNull(8) ? null : r.GetInt32(8), r.IsDBNull(9) ? null : r.GetBoolean(9), fileName);
                 if (!r.IsDBNull(10)) { languageId = r.GetInt32(10); languageCode = r.GetString(11); }
                 multilingual = projectId is not null && r.GetBoolean(12);
             }
@@ -170,7 +169,8 @@ static class TitleBlockEndpoints
                 var rows = new List<(int Position, decimal Quantity, Guid Id, string Name, string RecordName, JsonElement Props)>();
                 await using (var cmd = new NpgsqlCommand("""
                     SELECT r.position, COALESCE(r.quantity, 1), c.id, c.file_name, c.properties,
-                           c.item_number, c.item_number_prefix, c.item_number_digits, c.item_number_with_name
+                           c.item_number, c.item_number_prefix, c.item_number_digits, c.item_number_with_name,
+                           c.part_number
                     FROM item_relations r
                     JOIN items c ON c.id = r.child_id
                     WHERE r.parent_id = @id
@@ -182,10 +182,9 @@ static class TitleBlockEndpoints
                     while (await r.ReadAsync())
                     {
                         var childName = r.GetString(3);
-                        var childRecord = r.IsDBNull(5)
-                            ? childName
-                            : ItemNumbering.RecordName(r.GetInt32(5), r.IsDBNull(6) ? null : r.GetString(6),
-                                r.IsDBNull(7) ? null : r.GetInt32(7), r.IsDBNull(8) ? null : r.GetBoolean(8), childName);
+                        var childRecord = ItemNumbering.RecordName(r.IsDBNull(9) ? null : r.GetString(9),
+                            r.IsDBNull(5) ? null : r.GetInt32(5), r.IsDBNull(6) ? null : r.GetString(6),
+                            r.IsDBNull(7) ? null : r.GetInt32(7), r.IsDBNull(8) ? null : r.GetBoolean(8), childName);
                         rows.Add((r.GetInt32(0), r.GetDecimal(1), r.GetGuid(2), childName, childRecord,
                             JsonDocument.Parse(r.GetFieldValue<string>(4)).RootElement.Clone()));
                     }

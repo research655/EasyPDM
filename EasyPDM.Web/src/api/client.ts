@@ -1,5 +1,6 @@
 import type {
   Attachment,
+  VaultKind,
   BackupSchedule,
   UploadRule,
   UploadRulesInfo,
@@ -230,10 +231,11 @@ export const api = {
       ticket?: string
       exportStep?: boolean
       exportPdf?: boolean
+      partNumberKind?: VaultKind
     }
   ) =>
     fetch(`${BASE}/projects/${projectId}/nodes`, json(body)).then((r) =>
-      handleResponse<{ id: string; itemNumber: number | null }>(r)
+      handleResponse<{ id: string; itemNumber: number | null; partNumber: string | null }>(r)
     ),
 
   // Sama nazwa (Node)Request co createNode, ale bez projektu w ogóle — element trafia do
@@ -247,9 +249,10 @@ export const api = {
     ticket?: string
     exportStep?: boolean
     exportPdf?: boolean
+    partNumberKind?: VaultKind
   }) =>
     fetch(`${BASE}/nodes`, json(body)).then((r) =>
-      handleResponse<{ id: string; itemNumber: number | null }>(r)
+      handleResponse<{ id: string; itemNumber: number | null; partNumber: string | null }>(r)
     ),
 
   // Druga (obok createNode z ticket) droga dopełnienia biletu z makra CAD — wskazuje JUŻ

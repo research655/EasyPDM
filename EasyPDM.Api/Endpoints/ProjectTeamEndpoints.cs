@@ -358,7 +358,8 @@ static class ProjectTeamEndpoints
     private static async Task<(string ItemLabel, string ProjectName)> ItemAndProjectNamesAsync(NpgsqlConnection conn, Guid itemId)
     {
         await using var cmd = new NpgsqlCommand("""
-            SELECT i.item_number, i.item_number_prefix, i.item_number_digits, i.item_number_with_name, i.file_name, p.name
+            SELECT i.item_number, i.item_number_prefix, i.item_number_digits, i.item_number_with_name, i.file_name, p.name,
+                   i.part_number
             FROM items i JOIN projects p ON p.id = i.project_id
             WHERE i.id = @id;
             """, conn);
@@ -367,6 +368,7 @@ static class ProjectTeamEndpoints
         if (!await reader.ReadAsync())
             return ("", "");
         var label = ItemNumbering.RecordName(
+            reader.IsDBNull(6) ? null : reader.GetString(6),
             reader.IsDBNull(0) ? null : reader.GetInt32(0),
             reader.IsDBNull(1) ? null : reader.GetString(1),
             reader.IsDBNull(2) ? null : reader.GetInt32(2),

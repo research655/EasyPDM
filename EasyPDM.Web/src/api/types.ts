@@ -206,7 +206,14 @@ export interface Item {
   ownerLocked: boolean
   ownerDisplayName: string | null
   tags: string[]
+  // sparkCAD vault number (PRT-0012). When set, itemNumberLabel and recordName already show
+  // it in place of the prefix-plus-count number (the server decides, ItemNumbering).
+  partNumber?: string | null
 }
+
+// sparkCAD vault number kinds (docs/DECISIONS.md V-005, V-019 D10a): PRT, CBL, WIR on parts;
+// SUB, ASY on assemblies.
+export type VaultKind = "PRT" | "CBL" | "WIR" | "SUB" | "ASY"
 
 // Właściciel (part/assembly) — dopóki ownerLocked=true, tylko ownerId może edytować
 // (nawet admin nie omija tego, patrz backend ItemEndpoints.CanEditOwnerLocked). Element

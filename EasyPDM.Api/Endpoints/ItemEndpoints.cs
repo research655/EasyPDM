@@ -22,9 +22,9 @@ static class ItemEndpoints
                 itemId = state.ItemId,
                 itemNumber = state.ItemNumber,
                 itemNumberPrefix = state.ItemNumberPrefix,
-                itemNumberLabel = ItemNumbering.Label(state.ItemNumber, state.ItemNumberPrefix, state.ItemNumberDigits),
+                itemNumberLabel = ItemNumbering.Label(state.PartNumber, state.ItemNumber, state.ItemNumberPrefix, state.ItemNumberDigits),
                 // Pełna nazwa rekordu -- to JEJ makro używa jako nazwy pliku na dysku.
-                recordName = ItemNumbering.RecordName(state.ItemNumber, state.ItemNumberPrefix,
+                recordName = ItemNumbering.RecordName(state.PartNumber, state.ItemNumber, state.ItemNumberPrefix,
                     state.ItemNumberDigits, state.ItemNumberWithName, state.Name),
                 name = state.Name,
                 sanitizedName = FilenameSanitizing.Sanitize(state.Name),
@@ -56,7 +56,7 @@ static class ItemEndpoints
             if (!await HasProjectAccessAsync(conn, ctx, info.Value.ProjectId))
                 return ProjectAccessForbidden();
 
-            const string sql = "SELECT item_number, item_number_prefix, file_name, item_number_digits, item_number_with_name FROM items WHERE id = @id;";
+            const string sql = "SELECT item_number, item_number_prefix, file_name, item_number_digits, item_number_with_name, part_number FROM items WHERE id = @id;";
             await using var cmd = new NpgsqlCommand(sql, conn);
             cmd.Parameters.AddWithValue("id", body.ItemId);
             await using var reader = await cmd.ExecuteReaderAsync();
@@ -66,8 +66,9 @@ static class ItemEndpoints
             var fileName = reader.GetString(2);
             var itemNumberDigits = reader.IsDBNull(3) ? (int?)null : reader.GetInt32(3);
             var itemNumberWithName = reader.IsDBNull(4) ? (bool?)null : reader.GetBoolean(4);
+            var partNumber = reader.IsDBNull(5) ? null : reader.GetString(5);
 
-            createTicketStore.Complete(ticket, body.ItemId, itemNumber, itemNumberPrefix, itemNumberDigits, itemNumberWithName, fileName, body.ExportStep, body.ExportPdf, existing: true);
+            createTicketStore.Complete(ticket, body.ItemId, partNumber, itemNumber, itemNumberPrefix, itemNumberDigits, itemNumberWithName, fileName, body.ExportStep, body.ExportPdf, existing: true);
             return Results.Ok();
         });
 
@@ -268,16 +269,34 @@ static class ItemEndpoints
             if (body.Properties.HasValue && ItemPropertyShapes.Validate(body.Properties.Value) is { } shapeError)
                 return Results.BadRequest(shapeError);
 
-            // sparkCAD vault number (V1). Only made items carry one; the database refuses a number
-            // it did not issue or one already used (migration 087), this only gives a clear answer
-            // for input that can never be valid.
+            // sparkCAD vault number (V1, V-017). Only made items carry one, either a number the
+            // Fusion add-in reserved earlier (partNumber) or the next number of a kind the web app
+            // picked (partNumberKind), taken below in the same transaction as the item. The
+            // database refuses a number it did not issue, one already used (migration 087) or one
+            // on the wrong item type (088); this only gives a clear answer for input that can
+            // never be valid.
             var partNumber = body.PartNumber;
-            if (partNumber is not null)
+            var partNumberKind = body.PartNumberKind;
+            if (partNumber is not null || partNumberKind is not null)
             {
                 if (body.ItemType != "part" && body.ItemType != "assembly")
                     return Results.BadRequest("Only parts and assemblies carry a part number.");
+                if (partNumber is not null && partNumberKind is not null)
+                    return Results.BadRequest("Give either a part number or a kind to number by, not both.");
+            }
+            if (partNumber is not null)
+            {
                 if (!PartNumbers.IsWellFormed(partNumber))
                     return Results.BadRequest($"Part number {partNumber} was not issued by the vault.");
+                if (PartNumbers.KindMismatch(body.ItemType, partNumber[..3], partNumber) is { } mismatch)
+                    return Results.BadRequest(mismatch);
+            }
+            if (partNumberKind is not null)
+            {
+                if (!PartNumbers.Kinds.Contains(partNumberKind))
+                    return Results.BadRequest($"Unknown kind. Allowed: {string.Join(", ", PartNumbers.Kinds)}.");
+                if (PartNumbers.KindMismatch(body.ItemType, partNumberKind) is { } mismatch)
+                    return Results.BadRequest(mismatch);
             }
 
             await using var conn = new NpgsqlConnection(connectionString);
@@ -372,6 +391,12 @@ static class ItemEndpoints
             // element z show_in_tree = false i bez rodzica -- niewidoczny w drzewie projektu,
             // a z zajętym numerem.
             await using var tx = await conn.BeginTransactionAsync();
+            if (partNumberKind is not null)
+            {
+                if (await PartNumbers.ReserveAsync(conn, tx, partNumberKind, 1, user) is not { } reserved)
+                    return PartNumbers.NoneLeft(partNumberKind);
+                partNumber = reserved.Numbers[0];
+            }
             await using var insertCmd = new NpgsqlCommand(insertSql, conn, tx);
             insertCmd.Parameters.AddWithValue("id", itemId);
             insertCmd.Parameters.AddWithValue("projectId", (object?)projectId ?? DBNull.Value);
@@ -435,15 +460,15 @@ static class ItemEndpoints
             // GET /create-tickets/{ticket} — zob. CreateTicketStore.cs. Czysto addytywne,
             // zero zmiany zachowania dla wywołań bez ticketu (czyli normalnego webowego UI).
             if (body.Ticket is not null)
-                createTicketStore.Complete(body.Ticket.Value, itemId, itemNumber, itemNumberPrefix, itemNumberDigits, itemNumberWithName, body.Name.Trim(), body.ExportStep, body.ExportPdf, existing: false);
+                createTicketStore.Complete(body.Ticket.Value, itemId, partNumber, itemNumber, itemNumberPrefix, itemNumberDigits, itemNumberWithName, body.Name.Trim(), body.ExportStep, body.ExportPdf, existing: false);
 
             return Results.Created($"/api/items/{itemId}", new
             {
                 id = itemId,
                 itemNumber,
                 itemNumberPrefix,
-                itemNumberLabel = ItemNumbering.Label(itemNumber, itemNumberPrefix, itemNumberDigits),
-                recordName = ItemNumbering.RecordName(itemNumber, itemNumberPrefix, itemNumberDigits,
+                itemNumberLabel = ItemNumbering.Label(partNumber, itemNumber, itemNumberPrefix, itemNumberDigits),
+                recordName = ItemNumbering.RecordName(partNumber, itemNumber, itemNumberPrefix, itemNumberDigits,
                     itemNumberWithName, body.Name.Trim()),
                 partNumber,
             });
@@ -496,88 +521,97 @@ static class ItemEndpoints
 
             await using var tx = await conn.BeginTransactionAsync();
 
-            var newId = Guid.NewGuid();
-
-            if (body?.InsertAfterOriginal is true && body.ParentId is not null)
+            // Only a vault-numbered original can run its kind out (InsertDuplicateRowAsync).
+            try
             {
-                (int Position, decimal Quantity)? relation = null;
-                await using (var relCmd = new NpgsqlCommand(
-                    "SELECT position, quantity FROM item_relations WHERE parent_id = @parentId AND child_id = @childId;", conn, tx))
+                var newId = Guid.NewGuid();
+
+                if (body?.InsertAfterOriginal is true && body.ParentId is not null)
                 {
-                    relCmd.Parameters.AddWithValue("parentId", body.ParentId.Value);
-                    relCmd.Parameters.AddWithValue("childId", id);
-                    await using var reader = await relCmd.ExecuteReaderAsync();
-                    if (await reader.ReadAsync())
-                        relation = (reader.GetInt32(0), reader.GetDecimal(1));
+                    (int Position, decimal Quantity)? relation = null;
+                    await using (var relCmd = new NpgsqlCommand(
+                        "SELECT position, quantity FROM item_relations WHERE parent_id = @parentId AND child_id = @childId;", conn, tx))
+                    {
+                        relCmd.Parameters.AddWithValue("parentId", body.ParentId.Value);
+                        relCmd.Parameters.AddWithValue("childId", id);
+                        await using var reader = await relCmd.ExecuteReaderAsync();
+                        if (await reader.ReadAsync())
+                            relation = (reader.GetInt32(0), reader.GetDecimal(1));
+                    }
+
+                    if (relation is not null)
+                    {
+                        await using (var shiftCmd = new NpgsqlCommand(
+                            "UPDATE item_relations SET position = position + 1 WHERE parent_id = @parentId AND position > @position;", conn, tx))
+                        {
+                            shiftCmd.Parameters.AddWithValue("parentId", body.ParentId.Value);
+                            shiftCmd.Parameters.AddWithValue("position", relation.Value.Position);
+                            await shiftCmd.ExecuteNonQueryAsync();
+                        }
+
+                        var (itemNumber, itemNumberPrefix, itemNumberDigits, _, partNumber) = await InsertDuplicateRowAsync(conn, tx, newId, id, currentUser, rootPosition: null, showInTree: false);
+
+                        await using (var insertRelCmd = new NpgsqlCommand(
+                            """
+                            INSERT INTO item_relations (parent_id, child_id, quantity, position)
+                            VALUES (@parentId, @childId, @quantity, @position);
+                            """, conn, tx))
+                        {
+                            insertRelCmd.Parameters.AddWithValue("parentId", body.ParentId.Value);
+                            insertRelCmd.Parameters.AddWithValue("childId", newId);
+                            insertRelCmd.Parameters.AddWithValue("quantity", relation.Value.Quantity);
+                            insertRelCmd.Parameters.AddWithValue("position", relation.Value.Position + 1);
+                            await insertRelCmd.ExecuteNonQueryAsync();
+                        }
+
+                        await tx.CommitAsync();
+                        return Results.Created($"/api/items/{newId}", new { id = newId, itemNumber, itemNumberPrefix, partNumber });
+                    }
+                    // Relacja nie istnieje (nieoczekiwane, ale defensywnie) — kopiujemy jak korzeń poniżej.
                 }
 
-                if (relation is not null)
+                if (body?.InsertAfterOriginal is true)
                 {
-                    await using (var shiftCmd = new NpgsqlCommand(
-                        "UPDATE item_relations SET position = position + 1 WHERE parent_id = @parentId AND position > @position;", conn, tx))
+                    Guid projectId;
+                    int sourceRootPosition;
+                    await using (var infoCmd = new NpgsqlCommand(
+                        "SELECT project_id, root_position FROM items WHERE id = @id;", conn, tx))
                     {
-                        shiftCmd.Parameters.AddWithValue("parentId", body.ParentId.Value);
-                        shiftCmd.Parameters.AddWithValue("position", relation.Value.Position);
+                        infoCmd.Parameters.AddWithValue("id", id);
+                        await using var reader = await infoCmd.ExecuteReaderAsync();
+                        await reader.ReadAsync();
+                        projectId = reader.GetGuid(0);
+                        sourceRootPosition = reader.GetInt32(1);
+                    }
+
+                    await using (var shiftCmd = new NpgsqlCommand(
+                        "UPDATE items SET root_position = root_position + 1 WHERE project_id = @projectId AND root_position > @rootPosition;", conn, tx))
+                    {
+                        shiftCmd.Parameters.AddWithValue("projectId", projectId);
+                        shiftCmd.Parameters.AddWithValue("rootPosition", sourceRootPosition);
                         await shiftCmd.ExecuteNonQueryAsync();
                     }
 
-                    var (itemNumber, itemNumberPrefix, itemNumberDigits, _) = await InsertDuplicateRowAsync(conn, tx, newId, id, currentUser.Id, rootPosition: null, showInTree: false);
-
-                    await using (var insertRelCmd = new NpgsqlCommand(
-                        """
-                        INSERT INTO item_relations (parent_id, child_id, quantity, position)
-                        VALUES (@parentId, @childId, @quantity, @position);
-                        """, conn, tx))
-                    {
-                        insertRelCmd.Parameters.AddWithValue("parentId", body.ParentId.Value);
-                        insertRelCmd.Parameters.AddWithValue("childId", newId);
-                        insertRelCmd.Parameters.AddWithValue("quantity", relation.Value.Quantity);
-                        insertRelCmd.Parameters.AddWithValue("position", relation.Value.Position + 1);
-                        await insertRelCmd.ExecuteNonQueryAsync();
-                    }
-
+                    var (itemNumber, itemNumberPrefix, itemNumberDigits, _, partNumber) = await InsertDuplicateRowAsync(conn, tx, newId, id, currentUser, rootPosition: sourceRootPosition + 1, showInTree: true);
                     await tx.CommitAsync();
-                    return Results.Created($"/api/items/{newId}", new { id = newId, itemNumber, itemNumberPrefix });
-                }
-                // Relacja nie istnieje (nieoczekiwane, ale defensywnie) — kopiujemy jak korzeń poniżej.
-            }
-
-            if (body?.InsertAfterOriginal is true)
-            {
-                Guid projectId;
-                int sourceRootPosition;
-                await using (var infoCmd = new NpgsqlCommand(
-                    "SELECT project_id, root_position FROM items WHERE id = @id;", conn, tx))
-                {
-                    infoCmd.Parameters.AddWithValue("id", id);
-                    await using var reader = await infoCmd.ExecuteReaderAsync();
-                    await reader.ReadAsync();
-                    projectId = reader.GetGuid(0);
-                    sourceRootPosition = reader.GetInt32(1);
+                    return Results.Created($"/api/items/{newId}", new { id = newId, itemNumber, itemNumberPrefix, partNumber });
                 }
 
-                await using (var shiftCmd = new NpgsqlCommand(
-                    "UPDATE items SET root_position = root_position + 1 WHERE project_id = @projectId AND root_position > @rootPosition;", conn, tx))
-                {
-                    shiftCmd.Parameters.AddWithValue("projectId", projectId);
-                    shiftCmd.Parameters.AddWithValue("rootPosition", sourceRootPosition);
-                    await shiftCmd.ExecuteNonQueryAsync();
-                }
-
-                var (itemNumber, itemNumberPrefix, itemNumberDigits, _) = await InsertDuplicateRowAsync(conn, tx, newId, id, currentUser.Id, rootPosition: sourceRootPosition + 1, showInTree: true);
+                var (appendedItemNumber, appendedItemNumberPrefix, appendedItemNumberDigits, _, appendedPartNumber) = await InsertDuplicateRowAsync(conn, tx, newId, id, currentUser, rootPosition: null, showInTree: true);
                 await tx.CommitAsync();
-                return Results.Created($"/api/items/{newId}", new { id = newId, itemNumber, itemNumberPrefix });
+                return Results.Created($"/api/items/{newId}", new
+                {
+                    id = newId,
+                    itemNumber = appendedItemNumber,
+                    itemNumberPrefix = appendedItemNumberPrefix,
+                    itemNumberLabel = ItemNumbering.Label(appendedPartNumber, appendedItemNumber, appendedItemNumberPrefix, appendedItemNumberDigits),
+                    partNumber = appendedPartNumber,
+                });
             }
-
-            var (appendedItemNumber, appendedItemNumberPrefix, appendedItemNumberDigits, _) = await InsertDuplicateRowAsync(conn, tx, newId, id, currentUser.Id, rootPosition: null, showInTree: true);
-            await tx.CommitAsync();
-            return Results.Created($"/api/items/{newId}", new
+            catch (PartNumbersExhaustedException ex)
             {
-                id = newId,
-                itemNumber = appendedItemNumber,
-                itemNumberPrefix = appendedItemNumberPrefix,
-                itemNumberLabel = ItemNumbering.Label(appendedItemNumber, appendedItemNumberPrefix, appendedItemNumberDigits),
-            });
+                return PartNumbers.NoneLeft(ex.Kind);
+            }
         });
 
         // GET /api/items/{id}/file — pobranie/podgląd samego pliku.
@@ -639,7 +673,8 @@ static class ItemEndpoints
                        EXISTS (SELECT 1 FROM item_attachments ia
                                WHERE ia.item_id = i.id AND ia.preview_role IS NOT NULL) AS kind_locked,
                        i.item_number_with_name,
-                       EXISTS (SELECT 1 FROM item_relations r WHERE r.child_id = i.id) AS has_parent
+                       EXISTS (SELECT 1 FROM item_relations r WHERE r.child_id = i.id) AS has_parent,
+                       i.part_number
                 FROM items i
                 LEFT JOIN users u ON u.id = i.owner_id
                 WHERE (@search::text IS NULL OR i.file_name ILIKE '%' || @search || '%'
@@ -649,7 +684,8 @@ static class ItemEndpoints
                                                -- kluczy i zwracały prawie każdy element.
                                                OR EXISTS (SELECT 1 FROM jsonb_path_query(COALESCE(i.properties, '{}'::jsonb), 'strict $.**') v
                                                           WHERE jsonb_typeof(v) = 'string' AND v #>> '{}' ILIKE '%' || @search || '%')
-                                               OR (COALESCE(i.item_number_prefix, '') || i.item_number::text) ILIKE '%' || @search || '%')
+                                               OR (COALESCE(i.item_number_prefix, '') || i.item_number::text) ILIKE '%' || @search || '%'
+                                               OR i.part_number ILIKE '%' || @search || '%')
                   AND (cardinality(@tags) = 0 OR (
                         SELECT count(DISTINCT t.name) FROM item_tags it
                         JOIN tags t ON t.id = it.tag_id
@@ -696,6 +732,7 @@ static class ItemEndpoints
                         ["itemNumber"] = reader.IsDBNull(8) ? null : reader.GetInt32(8),
                         ["itemNumberPrefix"] = reader.IsDBNull(9) ? null : reader.GetString(9),
                         ["itemNumberLabel"] = ItemNumbering.Label(
+                            reader.IsDBNull(21) ? null : reader.GetString(21),
                             reader.IsDBNull(8) ? null : reader.GetInt32(8),
                             reader.IsDBNull(9) ? null : reader.GetString(9),
                             reader.IsDBNull(17) ? null : reader.GetInt32(17)),
@@ -708,6 +745,7 @@ static class ItemEndpoints
                         // Pełna nazwa rekordu z serwera: numer i -- zależnie od ustawienia zamrożonego
                         // na elemencie -- nazwa w nawiasie. Klienci jej nie składają (zob. ItemNumbering).
                         ["recordName"] = ItemNumbering.RecordName(
+                            reader.IsDBNull(21) ? null : reader.GetString(21),
                             reader.IsDBNull(8) ? null : reader.GetInt32(8),
                             reader.IsDBNull(9) ? null : reader.GetString(9),
                             reader.IsDBNull(17) ? null : reader.GetInt32(17),
@@ -719,6 +757,7 @@ static class ItemEndpoints
                         // ukryty w korzeniu przez "Usuń ze struktury", jak i ten, który stoi w
                         // folderze. Razem odróżniają element odłożony od wstawionego gdzieś.
                         ["hasParent"] = reader.GetBoolean(20),
+                        ["partNumber"] = reader.IsDBNull(21) ? null : reader.GetString(21),
                         ["status"] = reader.IsDBNull(11) ? null : reader.GetString(11),
                         ["isLocked"] = IsLocked(reader.GetString(7), reader.IsDBNull(11) ? null : reader.GetString(11)),
                         ["revisionNumber"] = reader.IsDBNull(12) ? null : reader.GetInt32(12),
@@ -775,7 +814,7 @@ static class ItemEndpoints
                        i.root_position, i.owner_id, i.owner_locked, u.display_name, i.item_number_digits,
                        EXISTS (SELECT 1 FROM item_attachments ia
                                WHERE ia.item_id = i.id AND ia.preview_role IS NOT NULL) AS kind_locked,
-                       i.item_number_with_name
+                       i.item_number_with_name, i.part_number
                 FROM items i
                 LEFT JOIN users u ON u.id = i.owner_id
                 WHERE i.item_number = @itemNumber;
@@ -804,6 +843,7 @@ static class ItemEndpoints
                     ["itemNumber"] = reader.IsDBNull(8) ? null : reader.GetInt32(8),
                     ["itemNumberPrefix"] = reader.IsDBNull(9) ? null : reader.GetString(9),
                     ["itemNumberLabel"] = ItemNumbering.Label(
+                        reader.IsDBNull(20) ? null : reader.GetString(20),
                         reader.IsDBNull(8) ? null : reader.GetInt32(8),
                         reader.IsDBNull(9) ? null : reader.GetString(9),
                         reader.IsDBNull(17) ? null : reader.GetInt32(17)),
@@ -816,6 +856,7 @@ static class ItemEndpoints
                     // Pełna nazwa rekordu z serwera: numer i -- zależnie od ustawienia zamrożonego
                     // na elemencie -- nazwa w nawiasie. Klienci jej nie składają (zob. ItemNumbering).
                     ["recordName"] = ItemNumbering.RecordName(
+                        reader.IsDBNull(20) ? null : reader.GetString(20),
                         reader.IsDBNull(8) ? null : reader.GetInt32(8),
                         reader.IsDBNull(9) ? null : reader.GetString(9),
                         reader.IsDBNull(17) ? null : reader.GetInt32(17),
@@ -830,6 +871,7 @@ static class ItemEndpoints
                     ["ownerId"] = reader.IsDBNull(14) ? null : reader.GetGuid(14),
                     ["ownerLocked"] = reader.GetBoolean(15),
                     ["ownerDisplayName"] = reader.IsDBNull(16) ? null : reader.GetString(16),
+                    ["partNumber"] = reader.IsDBNull(20) ? null : reader.GetString(20),
                 };
             }
 
@@ -882,6 +924,7 @@ static class ItemEndpoints
                     ["itemNumber"] = reader.IsDBNull(8) ? null : reader.GetInt32(8),
                     ["itemNumberPrefix"] = reader.IsDBNull(9) ? null : reader.GetString(9),
                     ["itemNumberLabel"] = ItemNumbering.Label(
+                        reader.IsDBNull(20) ? null : reader.GetString(20),
                         reader.IsDBNull(8) ? null : reader.GetInt32(8),
                         reader.IsDBNull(9) ? null : reader.GetString(9),
                         reader.IsDBNull(17) ? null : reader.GetInt32(17)),
@@ -894,6 +937,7 @@ static class ItemEndpoints
                     // Pełna nazwa rekordu z serwera: numer i -- zależnie od ustawienia zamrożonego
                     // na elemencie -- nazwa w nawiasie. Klienci jej nie składają (zob. ItemNumbering).
                     ["recordName"] = ItemNumbering.RecordName(
+                        reader.IsDBNull(20) ? null : reader.GetString(20),
                         reader.IsDBNull(8) ? null : reader.GetInt32(8),
                         reader.IsDBNull(9) ? null : reader.GetString(9),
                         reader.IsDBNull(17) ? null : reader.GetInt32(17),
@@ -1314,7 +1358,7 @@ static class ItemEndpoints
             var recipientId = info.Value.OwnerId ?? info.Value.CreatedBy;
             if (recipientId is not null && recipientId != user.Id)
             {
-                var itemLabel = ItemLabel(info.Value.FileName, info.Value.ItemNumber, info.Value.ItemNumberPrefix,
+                var itemLabel = ItemLabel(info.Value.FileName, info.Value.PartNumber, info.Value.ItemNumber, info.Value.ItemNumberPrefix,
                     info.Value.ItemNumberDigits, info.Value.ItemNumberWithName);
                 var notifyData = new { itemLabel };
                 // body.Status != currentStatus — tak samo jak zapis do historii wyżej — bez
@@ -1733,12 +1777,12 @@ static class ItemEndpoints
         _ => false
     };
 
-    internal static async Task<(string ItemType, string? Status, Guid? OwnerId, bool OwnerLocked, Guid? ProjectId, string FileName, int? ItemNumber, string? ItemNumberPrefix, Guid? CreatedBy, int? RevisionNumber, int? ItemNumberDigits, bool? ItemNumberWithName)?> GetItemTypeAndStatus(string connectionString, Guid id)
+    internal static async Task<(string ItemType, string? Status, Guid? OwnerId, bool OwnerLocked, Guid? ProjectId, string FileName, int? ItemNumber, string? ItemNumberPrefix, Guid? CreatedBy, int? RevisionNumber, int? ItemNumberDigits, bool? ItemNumberWithName, string? PartNumber)?> GetItemTypeAndStatus(string connectionString, Guid id)
     {
         await using var conn = new NpgsqlConnection(connectionString);
         await conn.OpenAsync();
 
-        const string sql = "SELECT item_type, status, owner_id, owner_locked, project_id, file_name, item_number, item_number_prefix, created_by, revision_number, item_number_digits, item_number_with_name FROM items WHERE id = @id;";
+        const string sql = "SELECT item_type, status, owner_id, owner_locked, project_id, file_name, item_number, item_number_prefix, created_by, revision_number, item_number_digits, item_number_with_name, part_number FROM items WHERE id = @id;";
         await using var cmd = new NpgsqlCommand(sql, conn);
         cmd.Parameters.AddWithValue("id", id);
 
@@ -1758,16 +1802,17 @@ static class ItemEndpoints
             reader.IsDBNull(8) ? null : reader.GetGuid(8),
             reader.IsDBNull(9) ? null : reader.GetInt32(9),
             reader.IsDBNull(10) ? null : reader.GetInt32(10),
-            reader.IsDBNull(11) ? null : reader.GetBoolean(11)
+            reader.IsDBNull(11) ? null : reader.GetBoolean(11),
+            reader.IsDBNull(12) ? null : reader.GetString(12)
         );
     }
 
     // Etykieta elementu do zapisania w powiadomieniu (data JSONB) -- ten sam format co
     // itemDisplayLabel() po stronie frontu, zamrożony w momencie zdarzenia (przetrwa
     // późniejszą zmianę nazwy/numeru elementu).
-    internal static string ItemLabel(string fileName, int? itemNumber, string? itemNumberPrefix,
+    internal static string ItemLabel(string fileName, string? partNumber, int? itemNumber, string? itemNumberPrefix,
         int? digits = null, bool? withName = null) =>
-        ItemNumbering.RecordName(itemNumber, itemNumberPrefix, digits, withName, fileName);
+        ItemNumbering.RecordName(partNumber, itemNumber, itemNumberPrefix, digits, withName, fileName);
 
     // ============================================================
     // Reguła statusu Złożenia względem jego BOM-u (od 0.4.1).
@@ -1801,7 +1846,7 @@ static class ItemEndpoints
         const string sql = """
             SELECT i.id, i.file_name, i.item_number, i.item_number_prefix,
                    i.item_type, i.status, i.owner_id, i.owner_locked, i.project_id, i.created_by,
-                   i.item_number_digits
+                   i.item_number_digits, i.part_number
             FROM item_relations ir
             JOIN items i ON i.id = ir.child_id
             WHERE ir.parent_id = @id AND i.item_type IN ('part', 'assembly')
@@ -1817,6 +1862,7 @@ static class ItemEndpoints
             rows.Add(new BomChild(
                 reader.GetGuid(0),
                 ItemLabel(reader.GetString(1),
+                          reader.IsDBNull(11) ? null : reader.GetString(11),
                           reader.IsDBNull(2) ? null : reader.GetInt32(2),
                           reader.IsDBNull(3) ? null : reader.GetString(3),
                           reader.IsDBNull(10) ? null : reader.GetInt32(10)),
@@ -1908,7 +1954,7 @@ static class ItemEndpoints
                 JOIN bom b ON ir.parent_id = b.child_id
                 WHERE NOT (ir.parent_id = ANY(b.visited))
             )
-            SELECT i.file_name, i.item_number, i.item_number_prefix, i.item_number_digits
+            SELECT i.file_name, i.item_number, i.item_number_prefix, i.item_number_digits, i.part_number
             FROM bom b
             JOIN items i ON i.id = b.child_id
             WHERE i.status = 'anulowana';
@@ -1922,6 +1968,7 @@ static class ItemEndpoints
         {
             labels.Add(ItemLabel(
                 reader.GetString(0),
+                reader.IsDBNull(4) ? null : reader.GetString(4),
                 reader.IsDBNull(1) ? null : reader.GetInt32(1),
                 reader.IsDBNull(2) ? null : reader.GetString(2),
                 reader.IsDBNull(3) ? null : reader.GetInt32(3)));
@@ -1997,9 +2044,24 @@ static class ItemEndpoints
     // Wspólny insert dla duplikowania — używany zarówno przy wstawianiu kopii "zaraz pod
     // oryginałem" (rootPosition podany explicite) jak i przy zwykłym dopisaniu na koniec listy
     // korzeni projektu (rootPosition = null, wyliczane tu jako MAX+1).
-    internal static async Task<(int? ItemNumber, string? ItemNumberPrefix, int? ItemNumberDigits, bool? ItemNumberWithName)> InsertDuplicateRowAsync(
-        NpgsqlConnection conn, NpgsqlTransaction tx, Guid newId, Guid sourceId, Guid ownerId, int? rootPosition, bool showInTree)
+    internal static async Task<(int? ItemNumber, string? ItemNumberPrefix, int? ItemNumberDigits, bool? ItemNumberWithName, string? PartNumber)> InsertDuplicateRowAsync(
+        NpgsqlConnection conn, NpgsqlTransaction tx, Guid newId, Guid sourceId, CurrentUser owner, int? rootPosition, bool showInTree)
     {
+        // A copy of a vault-numbered item is a new made item, so it takes the next vault number
+        // of the same kind (V-017), in this transaction; a copy never shares the original's.
+        string? partNumber = null;
+        await using (var sourceCmd = new NpgsqlCommand("SELECT part_number FROM items WHERE id = @sourceId;", conn, tx))
+        {
+            sourceCmd.Parameters.AddWithValue("sourceId", sourceId);
+            if (await sourceCmd.ExecuteScalarAsync() is string sourcePartNumber)
+            {
+                var kind = sourcePartNumber[..3];
+                if (await PartNumbers.ReserveAsync(conn, tx, kind, 1, owner) is not { } reserved)
+                    throw new PartNumbersExhaustedException(kind);
+                partNumber = reserved.Numbers[0];
+            }
+        }
+
         // Kopia to NOWY rekord — dostaje własnego właściciela (osobę duplikującą), zablokowanego
         // od razu, tak samo jak przy ręcznym tworzeniu Części/Złożenia; nie dziedziczy właściciela
         // oryginału. item_number_prefix liczony na podstawie WŁASNEGO (skopiowanego) rodzaju
@@ -2008,7 +2070,7 @@ static class ItemEndpoints
         // jest false, gdy kopia od razu ląduje jako podelement (żeby nie pokazać się PODWÓJNIE:
         // jako korzeń projektu ORAZ zagnieżdżona pod rodzicem) — patrz wywołania.
         const string sql = """
-            INSERT INTO items (id, project_id, item_type, file_name, properties, item_number, item_number_prefix, item_number_digits, item_number_with_name, status, revision_number, modified_at, root_position, owner_id, owner_locked, created_by, show_in_tree)
+            INSERT INTO items (id, project_id, item_type, file_name, properties, item_number, item_number_prefix, item_number_digits, item_number_with_name, status, revision_number, modified_at, root_position, owner_id, owner_locked, created_by, show_in_tree, part_number)
             SELECT @newId, src.project_id, src.item_type, src.file_name || ' (kopia)', src.properties,
                    nextval('item_number_seq'),
                    p.prefix,
@@ -2016,7 +2078,7 @@ static class ItemEndpoints
                    (SELECT item_number_with_name FROM system_state WHERE id),
                    'w_pracy', 1, now(),
                    COALESCE(@rootPosition, (SELECT COALESCE(MAX(root_position), 0) + 1 FROM items WHERE project_id = src.project_id)),
-                   @ownerId, true, @ownerId, @showInTree
+                   @ownerId, true, @ownerId, @showInTree, @partNumber
             FROM items src
             LEFT JOIN item_number_prefixes p
                 ON p.rodzaj = (CASE
@@ -2031,15 +2093,17 @@ static class ItemEndpoints
         await using var cmd = new NpgsqlCommand(sql, conn, tx);
         cmd.Parameters.AddWithValue("newId", newId);
         cmd.Parameters.AddWithValue("sourceId", sourceId);
-        cmd.Parameters.AddWithValue("ownerId", ownerId);
+        cmd.Parameters.AddWithValue("ownerId", owner.Id);
         cmd.Parameters.AddWithValue("rootPosition", (object?)rootPosition ?? DBNull.Value);
         cmd.Parameters.AddWithValue("showInTree", showInTree);
+        cmd.Parameters.AddWithValue("partNumber", (object?)partNumber ?? DBNull.Value);
         await using var reader = await cmd.ExecuteReaderAsync();
         await reader.ReadAsync();
         return (reader.IsDBNull(0) ? null : reader.GetInt32(0),
                 reader.IsDBNull(1) ? null : reader.GetString(1),
                 reader.IsDBNull(2) ? null : reader.GetInt32(2),
-                reader.IsDBNull(3) ? null : reader.GetBoolean(3));
+                reader.IsDBNull(3) ? null : reader.GetBoolean(3),
+                partNumber);
     }
 
     internal static async Task<Dictionary<Guid, List<string>>> LoadTagsForItems(string connectionString, List<Guid> ids)
@@ -2069,7 +2133,7 @@ static class ItemEndpoints
     }
 }
 
-record CreateNodeRequest(string Name, string ItemType, JsonElement? Properties, Guid? ParentId, Guid? Ticket, bool? ExportStep, bool? ExportPdf, string? PartNumber = null);
+record CreateNodeRequest(string Name, string ItemType, JsonElement? Properties, Guid? ParentId, Guid? Ticket, bool? ExportStep, bool? ExportPdf, string? PartNumber = null, string? PartNumberKind = null);
 record AttachExistingTicketRequest(Guid ItemId, bool? ExportStep, bool? ExportPdf);
 record ResolveDrawingTicketRequest(Guid ItemId, bool ExportPdf);
 record VisibilityRequest(bool ShowInTree);

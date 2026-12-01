@@ -50,17 +50,17 @@ static class StructureEndpoints
             const string sql = """
                 WITH RECURSIVE tree AS (
                     SELECT i.id, i.file_name, i.item_type, i.item_number, i.item_number_prefix,
-                           i.item_number_digits, i.item_number_with_name, 0 AS depth
+                           i.item_number_digits, i.item_number_with_name, 0 AS depth, i.part_number
                     FROM items i WHERE i.id = @id
                     UNION
                     SELECT i.id, i.file_name, i.item_type, i.item_number, i.item_number_prefix,
-                           i.item_number_digits, i.item_number_with_name, t.depth + 1
+                           i.item_number_digits, i.item_number_with_name, t.depth + 1, i.part_number
                     FROM item_relations ir
                     JOIN tree t ON ir.parent_id = t.id
                     JOIN items i ON i.id = ir.child_id
                 )
                 SELECT DISTINCT ON (id) id, file_name, item_type, item_number, item_number_prefix,
-                       item_number_digits, item_number_with_name, depth
+                       item_number_digits, item_number_with_name, depth, part_number
                 FROM tree ORDER BY id, depth;
                 """;
             await using var cmd = new NpgsqlCommand(sql, conn);
@@ -72,6 +72,7 @@ static class StructureEndpoints
                 while (await reader.ReadAsync())
                 {
                     var recordName = ItemNumbering.RecordName(
+                        reader.IsDBNull(8) ? null : reader.GetString(8),
                         reader.IsDBNull(3) ? null : reader.GetInt32(3),
                         reader.IsDBNull(4) ? null : reader.GetString(4),
                         reader.IsDBNull(5) ? null : reader.GetInt32(5),
@@ -107,7 +108,7 @@ static class StructureEndpoints
                        i.root_position, i.owner_id, i.owner_locked, u.display_name, ir.quantity, ir.position, i.item_number_digits,
                        EXISTS (SELECT 1 FROM item_attachments ia
                                WHERE ia.item_id = i.id AND ia.preview_role IS NOT NULL) AS kind_locked,
-                       i.item_number_with_name
+                       i.item_number_with_name, i.part_number
                 FROM item_relations ir
                 JOIN items i ON i.id = ir.child_id
                 LEFT JOIN users u ON u.id = i.owner_id
@@ -138,6 +139,7 @@ static class StructureEndpoints
                         ["itemNumber"] = reader.IsDBNull(8) ? null : reader.GetInt32(8),
                         ["itemNumberPrefix"] = reader.IsDBNull(9) ? null : reader.GetString(9),
                         ["itemNumberLabel"] = ItemNumbering.Label(
+                            reader.IsDBNull(22) ? null : reader.GetString(22),
                             reader.IsDBNull(8) ? null : reader.GetInt32(8),
                             reader.IsDBNull(9) ? null : reader.GetString(9),
                             reader.IsDBNull(19) ? null : reader.GetInt32(19)),
@@ -149,6 +151,7 @@ static class StructureEndpoints
                         // Pełna nazwa rekordu z serwera: numer i -- zależnie od ustawienia zamrożonego
                         // na elemencie -- nazwa w nawiasie. Klienci jej nie składają (zob. ItemNumbering).
                         ["recordName"] = ItemNumbering.RecordName(
+                            reader.IsDBNull(22) ? null : reader.GetString(22),
                             reader.IsDBNull(8) ? null : reader.GetInt32(8),
                             reader.IsDBNull(9) ? null : reader.GetString(9),
                             reader.IsDBNull(19) ? null : reader.GetInt32(19),
@@ -162,6 +165,7 @@ static class StructureEndpoints
                         ["ownerId"] = reader.IsDBNull(14) ? null : reader.GetGuid(14),
                         ["ownerLocked"] = reader.GetBoolean(15),
                         ["ownerDisplayName"] = reader.IsDBNull(16) ? null : reader.GetString(16),
+                        ["partNumber"] = reader.IsDBNull(22) ? null : reader.GetString(22),
                         ["tags"] = new List<string>()
                     };
                     rows.Add((itemDict, reader.GetDecimal(17), reader.GetInt32(18)));
