@@ -34,8 +34,8 @@ and say so. Daniel does not read code: explain changes in plain words.
 
 ## Git
 - Branch + PR into `main`; never commit to `main`, never force-push, never skip a hook or CI (no `--no-verify`).
-  Pulls are fast-forward only. Hard fork: no upstream pulls; upstream changes are cherry-picked case by case on
-  Daniel's say.
+  Pulls are fast-forward only. Hard fork: no routine upstream pulls; upstream changes come in only on Daniel's say
+  (V-014: upstream 0.10.1 merged once).
 - Standing merge permission (Daniel, 2026-11-25): an agent merges its own PR as soon as CI is green and every
   check passed, then deletes the merged branch and fast-forwards `main`. Never with a red or skipped check.
 - No secrets, tokens or personal paths in the repo.
