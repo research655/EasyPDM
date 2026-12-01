@@ -194,3 +194,26 @@ disagrees, these entries win.
 - Rejected: deciding later.
 - Supersedes: none.
 - Reopen if: Daniel turns the admin switch on (V-016).
+
+## V-019: Answers of 2026-12-01 (Daniel: G6a, G7, D10a, G1a, G2a, G3a, G4a, G5a)
+- Status: Accepted
+- Context: Questions from docs/RESEARCH-IAP.md and the coordinator chat.
+- Decision:
+  - G6a: this fork is the sparkCAD vault (V-001 stands). The IAP sparkCAD notes that call EasyPDM "only a
+    reference" are the side to update; that change is made in the IAP repo by Daniel's sparkCAD session.
+  - G7: the repo stays public for now; Daniel plans to move it into the Spark Robotic IAP repo, which is
+    private.
+  - D10a: a number's kind must match the item type (PRT, CBL, WIR for parts; SUB, ASY for assemblies); a
+    mismatch is refused.
+  - G1a: V-005 stays (PRT / SUB / ASY / CBL / WIR-####).
+  - G2a: the vault is the only number counter; the IAP draft's own counter is never used; IAP pages read the
+    vault.
+  - G3a: keep every released rev's files; revisit if storage size becomes a concern.
+  - G4a: sign-in option A now (engineers keep a vault login; shop staff read released files through an IAP
+    page with a shared service account), option B (one Google sign-in through IAP) later.
+  - G5a: cables get a `.harness` file role. G-code, .nc, DXF and sliced files are maker-file roles already
+    (V-002, V-007, SPEC V3); `.harness` and the drawing tool's AP242 STEP copy (`step_ap242`) are added the
+    same way.
+- Rejected: EasyPDM as reference only; EasyPDM's one shared counter; keeping only the newest files; option B now.
+- Supersedes: open questions D10, G1 to G6 of 2026-11-30.
+- Reopen if: storage size becomes a concern (G3); the repo moves into the IAP (G7).
