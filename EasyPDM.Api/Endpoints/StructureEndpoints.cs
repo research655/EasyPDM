@@ -6,7 +6,7 @@ static class StructureEndpoints
 {
     // Klucz blokady (pg_advisory_xact_lock) na czas dopinania elementu w strukturze — dowolna
     // stała, unikalna w obrębie aplikacji (MigrationRunner ma swoją).
-    private const long StructureLockKey = 875_142_002;
+    internal const long StructureLockKey = 875_142_002;
 
     // Struktura (BOM) złożenia jest częścią tego, co się wydaje — tak jak nazwa i właściwości,
     // zmienia się tylko w statusie "W pracy". Wcześniej wydane złożenie dawało się przebudować

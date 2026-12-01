@@ -841,6 +841,36 @@ ALTER TABLE items ADD CONSTRAINT items_part_number_kind CHECK (
     OR (item_type = 'assembly' AND left(part_number, 3) IN ('SUB', 'ASY'))
 );
 
+-- sparkCAD package upload (V2): the fingerprint on the item, the package role of a file, the
+-- links a package wrote, and the BOM rows that are not links. Same SQL as
+-- db/migrations/089_package_upload.sql (see the notes there).
+ALTER TABLE items ADD COLUMN IF NOT EXISTS step_sha256 TEXT;
+
+ALTER TABLE item_attachments ADD COLUMN IF NOT EXISTS package_role TEXT;
+ALTER TABLE item_attachments ADD COLUMN IF NOT EXISTS made_from TEXT;
+ALTER TABLE item_attachments DROP CONSTRAINT IF EXISTS item_attachments_package_role_check;
+ALTER TABLE item_attachments ADD CONSTRAINT item_attachments_package_role_check CHECK (
+    package_role IS NULL OR package_role IN (
+        'handover', 'step', 'step_ap242', 'bom_json', 'drawing_pdf', 'drawing_dxf',
+        'drawing_source', 'glb', 'parts_list', 'nc', 'gcode')
+);
+
+ALTER TABLE item_relations ADD COLUMN IF NOT EXISTS from_package BOOLEAN NOT NULL DEFAULT false;
+
+CREATE TABLE IF NOT EXISTS item_bom_rows (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    item_id     UUID NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    position    INTEGER NOT NULL,
+    part_number TEXT NOT NULL DEFAULT '',
+    quantity    INTEGER NOT NULL CHECK (quantity >= 1),
+    source      TEXT NOT NULL CHECK (source IN ('made', 'bought', 'customer')),
+    description TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS item_bom_rows_item_idx ON item_bom_rows (item_id, position);
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON item_bom_rows TO CURRENT_USER;
+
 -- ============================================================
 -- Śledzenie zastosowanych migracji — od tej wersji EasyPDM.Api sam sprawdza tę tabelę
 -- przy starcie i automatycznie stosuje nowe pliki z db/migrations/ (zob. MigrationRunner.cs).
