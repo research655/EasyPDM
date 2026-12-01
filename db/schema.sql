@@ -832,6 +832,15 @@ CREATE TRIGGER items_claim_part_number
     BEFORE INSERT OR UPDATE OF part_number ON items
     FOR EACH ROW EXECUTE FUNCTION claim_part_number();
 
+-- A number's kind matches the item type (V-019, D10a): PRT, CBL, WIR on parts; SUB, ASY on
+-- assemblies. Same SQL as db/migrations/088_part_number_kind.sql.
+ALTER TABLE items DROP CONSTRAINT IF EXISTS items_part_number_kind;
+ALTER TABLE items ADD CONSTRAINT items_part_number_kind CHECK (
+    part_number IS NULL
+    OR (item_type = 'part' AND left(part_number, 3) IN ('PRT', 'CBL', 'WIR'))
+    OR (item_type = 'assembly' AND left(part_number, 3) IN ('SUB', 'ASY'))
+);
+
 -- ============================================================
 -- Śledzenie zastosowanych migracji — od tej wersji EasyPDM.Api sam sprawdza tę tabelę
 -- przy starcie i automatycznie stosuje nowe pliki z db/migrations/ (zob. MigrationRunner.cs).

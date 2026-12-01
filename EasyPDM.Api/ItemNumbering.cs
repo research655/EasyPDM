@@ -25,8 +25,13 @@ static class ItemNumbering
     // ustawienie — null albo 0 oznacza "bez dopełniania" (dotychczasowe 1, 2, 3). Numer
     // DŁUŻSZY niż digits nie jest przycinany: to minimalna szerokość, nie format o stałej
     // długości, więc przekroczenie 9999 przy ustawieniu 4 daje po prostu 10000.
-    public static string? Label(int? number, string? prefix, int? digits)
+    //
+    // partNumber: the sparkCAD vault number (items.part_number, V-005, V-017). When an item has
+    // one, it IS the item's number in every view, in place of the prefix-plus-count number.
+    // It is the first, required argument so every caller has to say whether it read one.
+    public static string? Label(string? partNumber, int? number, string? prefix, int? digits)
     {
+        if (partNumber is not null) return partNumber;
         if (number is null) return null;
 
         var text = number.Value.ToString(CultureInfo.InvariantCulture);
@@ -41,9 +46,9 @@ static class ItemNumbering
     //
     // withName == false odcina nazwę: "C0005" zamiast "C0005(płyta)". NULL znaczy "wchodzi"
     // -- tak zachowują się wszystkie elementy sprzed wprowadzenia tej opcji.
-    public static string RecordName(int? number, string? prefix, int? digits, bool? withName, string fileName)
+    public static string RecordName(string? partNumber, int? number, string? prefix, int? digits, bool? withName, string fileName)
     {
-        var label = Label(number, prefix, digits);
+        var label = Label(partNumber, number, prefix, digits);
         if (label is null) return fileName;
         return withName == false ? label : $"{label}({fileName})";
     }

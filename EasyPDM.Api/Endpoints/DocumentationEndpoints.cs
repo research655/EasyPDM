@@ -117,7 +117,8 @@ static class DocumentationEndpoints
     private static async Task<string?> ItemRecordNameAsync(NpgsqlConnection conn, Guid id)
     {
         await using var cmd = new NpgsqlCommand("""
-            SELECT item_number, item_number_prefix, item_number_digits, item_number_with_name, file_name, revision_number
+            SELECT item_number, item_number_prefix, item_number_digits, item_number_with_name, file_name, revision_number,
+                   part_number
             FROM items WHERE id = @id;
             """, conn);
         cmd.Parameters.AddWithValue("id", id);
@@ -125,6 +126,7 @@ static class DocumentationEndpoints
         if (!await reader.ReadAsync()) return null;
         // The same as the item's CAD file names: record name and revision, "5(Assembly).A".
         var recordName = ItemNumbering.RecordName(
+            reader.IsDBNull(6) ? null : reader.GetString(6),
             reader.IsDBNull(0) ? null : reader.GetInt32(0),
             reader.IsDBNull(1) ? null : reader.GetString(1),
             reader.IsDBNull(2) ? null : reader.GetInt32(2),

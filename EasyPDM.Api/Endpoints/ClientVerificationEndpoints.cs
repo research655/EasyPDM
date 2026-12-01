@@ -109,7 +109,7 @@ static class ClientVerificationEndpoints
                 SELECT DISTINCT ON (v.item_id)
                        v.item_id, v.result, v.revision_number, v.created_at,
                        i.item_number, i.item_number_prefix, i.file_name, i.revision_number,
-                       i.item_number_digits, i.item_number_with_name
+                       i.item_number_digits, i.item_number_with_name, i.part_number
                 FROM item_client_verifications v
                 JOIN items i ON i.id = v.item_id
                 WHERE v.project_id = @projectId
@@ -130,10 +130,12 @@ static class ClientVerificationEndpoints
                     itemNumber = reader.IsDBNull(4) ? (int?)null : reader.GetInt32(4),
                     itemNumberPrefix = reader.IsDBNull(5) ? null : reader.GetString(5),
                     itemNumberLabel = ItemNumbering.Label(
+                        reader.IsDBNull(10) ? null : reader.GetString(10),
                         reader.IsDBNull(4) ? null : reader.GetInt32(4),
                         reader.IsDBNull(5) ? null : reader.GetString(5),
                         reader.IsDBNull(8) ? null : reader.GetInt32(8)),
                     recordName = ItemNumbering.RecordName(
+                        reader.IsDBNull(10) ? null : reader.GetString(10),
                         reader.IsDBNull(4) ? null : reader.GetInt32(4),
                         reader.IsDBNull(5) ? null : reader.GetString(5),
                         reader.IsDBNull(8) ? null : reader.GetInt32(8),
@@ -289,7 +291,7 @@ static class ClientVerificationEndpoints
                 var notifyData = new
                 {
                     itemLabel = ItemEndpoints.ItemLabel(
-                        info.Value.FileName, info.Value.ItemNumber, info.Value.ItemNumberPrefix,
+                        info.Value.FileName, info.Value.PartNumber, info.Value.ItemNumber, info.Value.ItemNumberPrefix,
                         info.Value.ItemNumberDigits, info.Value.ItemNumberWithName),
                 };
                 var type = verificationResult == ResultNeedsWork

@@ -9,6 +9,7 @@ import {
   type ItemType,
   type ProcessRef,
   type Project,
+  type VaultKind,
 } from "@/api/types"
 import { Button } from "@/components/ui/button"
 import {
@@ -46,6 +47,16 @@ import {
   PropField,
 } from "@/features/items/property-fields"
 import { ASSEMBLY_KIND_FIELDS, PART_KIND_FIELDS } from "@/features/items/part-property-form"
+import {
+  attachmentRoleFor,
+  DEFAULT_VAULT_KIND,
+  kindFromFile,
+  MADE_RODZAJ,
+  nameFromFile,
+  VAULT_KINDS,
+  type MadeItemType,
+} from "@/features/items/vault-kind"
+import { VaultNumberField } from "@/features/items/vault-number-field"
 import { ProcessSelect } from "@/features/processes/process-select"
 import { DocumentationLanguageProvider } from "@/features/project-languages/documentation-language"
 import { useProjectLanguages } from "@/features/project-languages/use-project-languages"
@@ -350,6 +361,38 @@ function AddNodeDialog({
   const [exportStep, setExportStep] = useState(true)
   const [exportPdf, setExportPdf] = useState(false)
 
+  // sparkCAD vault number (V-017): a made part or assembly takes the next number of the kind
+  // shown here. The kind always fits the current type (V-019 D10a): switching between Part and
+  // Assembly falls back to that type's usual kind.
+  const madeType: MadeItemType | null =
+    (mode === "part" || mode === "assembly") && rodzaj === MADE_RODZAJ[mode] ? mode : null
+  const [vaultKindChoice, setVaultKindChoice] = useState<VaultKind>(DEFAULT_VAULT_KIND.part)
+  const vaultKind: VaultKind | null = madeType
+    ? VAULT_KINDS[madeType].includes(vaultKindChoice)
+      ? vaultKindChoice
+      : DEFAULT_VAULT_KIND[madeType]
+    : null
+  const [vaultFile, setVaultFile] = useState<File | null>(null)
+  const [vaultSuggested, setVaultSuggested] = useState<VaultKind | null | undefined>(undefined)
+  function pickVaultFile(picked: File | null) {
+    setVaultFile(picked)
+    if (!picked) {
+      setVaultSuggested(undefined)
+      return
+    }
+    const currentType: MadeItemType = mode === "assembly" ? "assembly" : "part"
+    const suggestion = kindFromFile(picked.name, currentType)
+    setVaultSuggested(suggestion?.kind ?? null)
+    if (suggestion) {
+      if (suggestion.itemType !== currentType && availableModes.includes(suggestion.itemType)) {
+        changeRodzaj(MADE_RODZAJ[suggestion.itemType])
+        setMode(suggestion.itemType)
+      }
+      setVaultKindChoice(suggestion.kind)
+    }
+    if (!name.trim()) setName(nameFromFile(picked.name))
+  }
+
   // Inny plik
   const [file, setFile] = useState<File | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -407,6 +450,9 @@ function AddNodeDialog({
     setRodzaj(seedRodzaj())
     setExtraProps(seedExtraProps())
     setExportStep(true)
+    setVaultKindChoice(DEFAULT_VAULT_KIND.part)
+    setVaultFile(null)
+    setVaultSuggested(undefined)
     setFile(null)
     setPropsText("")
     setProcesses([])
@@ -498,11 +544,33 @@ function AddNodeDialog({
         ticket,
         exportStep: ticket ? exportStep : undefined,
         exportPdf: ticket ? exportPdf : undefined,
+        partNumberKind: madeType === itemType && vaultKind ? vaultKind : undefined,
       }
-      if (skipProject) {
-        await api.createNodeWithoutProject(nodeBody)
-      } else {
-        await api.createNode(projectId, nodeBody)
+      const created = skipProject
+        ? await api.createNodeWithoutProject(nodeBody)
+        : await api.createNode(projectId, nodeBody)
+      // The file the kind was picked from is attached once the item exists. The item stays
+      // if that fails (it already holds its number): say so and let the user add the file
+      // from the item's attachments.
+      const fileToAttach = madeType === itemType && !ticket ? vaultFile : null
+      if (fileToAttach) {
+        try {
+          const formData = new FormData()
+          formData.append("file", fileToAttach)
+          const role = attachmentRoleFor(fileToAttach.name)
+          if (role) formData.append("role", role)
+          await api.uploadAttachment(created.id, formData)
+        } catch (err) {
+          reset()
+          setError(
+            t("vault.attachFailed", {
+              number: created.partNumber ?? trimmed,
+              error: err instanceof ApiError ? err.message : String(err),
+            })
+          )
+          await onCreated()
+          return
+        }
       }
       setOpen(false)
       reset()
@@ -778,6 +846,17 @@ function AddNodeDialog({
                 {t("part.kindClient")}
               </Button>
             </div>
+            {madeType === "part" && vaultKind && (
+              <VaultNumberField
+                itemType="part"
+                kind={vaultKind}
+                onKindChange={setVaultKindChoice}
+                file={ticket ? null : vaultFile}
+                onFileChange={pickVaultFile}
+                suggested={vaultSuggested}
+                allowFile={!ticket}
+              />
+            )}
             <Label htmlFor="node-name">{t("common.name")}</Label>
             <SuggestInput
               id="node-name"
@@ -930,6 +1009,17 @@ function AddNodeDialog({
                     {t("assembly.kindClient")}
                   </Button>
                 </div>
+                {madeType === "assembly" && vaultKind && (
+                  <VaultNumberField
+                    itemType="assembly"
+                    kind={vaultKind}
+                    onKindChange={setVaultKindChoice}
+                    file={ticket ? null : vaultFile}
+                    onFileChange={pickVaultFile}
+                    suggested={vaultSuggested}
+                    allowFile={!ticket}
+                  />
+                )}
               </>
             )}
 
