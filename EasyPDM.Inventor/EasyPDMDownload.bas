@@ -5,7 +5,7 @@ Option Explicit
 ' EasyPDMDownload -- Autodesk Inventor macro that downloads a Part/Assembly from EasyPDM and
 ' opens it.
 '
-' This is the INVENTOR PORT of EasyPDM.SolidWorks/EasyPDMDownload.bas -- see that file's own
+' This is the INVENTOR PORT of EasyPDM-SolidWorks-Addon/EasyPDMDownload.bas -- see that file's own
 ' header, and EasyPDM.Inventor/EasyPDMUpload.bas's header, for the general reasons behind
 ' this macro family's design choices (own minimal JSON, no UserForm anywhere -- VBA
 ' UserForms are separate binary resources, not embeddable in a plain .bas text file).
@@ -72,6 +72,8 @@ Private Const APP_SETTINGS_NAME As String = "EasyPDM"
 Private Const SETTINGS_SECTION As String = "Connection"
 Private Const DEFAULT_BASE_URL As String = "http://localhost:5000/api"
 Private Const SESSION_COOKIE_NAME As String = "pdm_session"
+' Shown in Settings -> Users next to the macro token this macro logs in with.
+Private Const MACRO_CLIENT_NAME As String = "Inventor Download"
 
 Private Const ERR_AUTH As Long = vbObjectError + 1001
 Private Const ERR_API As Long = vbObjectError + 1002
@@ -81,7 +83,7 @@ Private Const ERR_API As Long = vbObjectError + 1002
 ' explicit GetObject call in an imported module, not automatically visible the way
 ' "ThisApplication" might be in other contexts). Grouped here with the module's other
 ' Private/Const declarations, all BEFORE any Sub/Function, matching the same defensive
-' layout already applied to EasyPDM.SolidWorks/EasyPDMUpload.bas after a real
+' layout already applied to EasyPDM-SolidWorks-Addon/EasyPDMUpload.bas after a real
 ' "Variable not defined" lesson learned there.
 Private InvApp As Object
 
@@ -596,8 +598,17 @@ End Function
 ' request. Same as EasyPDMUpload.bas.
 ' ============================================================================
 
+' ServerXMLHTTP (WinHTTP), not XMLHTTP (WinINet): WinINet keeps a cookie jar shared with
+' Internet Explorer and adds its cookies to every request. The password login
+' (/auth/macro-login) answers with a pdm_session cookie, which WinINet kept and sent beside
+' the token this macro sets by hand -- so after a browser sign-in (token in the body only)
+' the server got the old, revoked token as well and answered 401 (seen with the SolidWorks
+' macros, which share this code). WinHTTP has no shared jar and no cache.
+' Timeouts (ms): resolve, connect, send, receive -- longer than WinHTTP's 30 s defaults, for
+' big files on a slow link.
 Private Function NewHttpRequest() As Object
-    Set NewHttpRequest = CreateObject("MSXML2.XMLHTTP.6.0")
+    Set NewHttpRequest = CreateObject("MSXML2.ServerXMLHTTP.6.0")
+    NewHttpRequest.setTimeouts 0, 60000, 600000, 600000
 End Function
 
 Private Function AuthCookieHeader() As String
@@ -995,17 +1006,28 @@ End Function
 Function ApiLogin(ByVal username As String, ByVal password As String) As Object
     Dim http As Object
     Set http = NewHttpRequest()
-    http.Open "POST", GetBaseUrl() & "/auth/login", False
+    ' Macro login (POST /api/auth/macro-login) issues a separate macro token -- listed and
+    ' revocable in Settings -> Users -- instead of a browser session. The response has the same
+    ' shape as /auth/login (token in sessionToken), so the rest is unchanged. A server older
+    ' than 0.8 does not know this path (404): fall back to the browser login, as before.
+    http.Open "POST", GetBaseUrl() & "/auth/macro-login", False
     http.setRequestHeader "Content-Type", "application/json"
 
     Dim bodyJson As String
-    bodyJson = "{""username"":" & JsonStr(username) & ",""password"":" & JsonStr(password) & "}"
+    bodyJson = "{""username"":" & JsonStr(username) & ",""password"":" & JsonStr(password) & _
+        ",""client"":" & JsonStr(MACRO_CLIENT_NAME) & "}"
 
     On Error GoTo NetErr
     http.send bodyJson
+    If http.Status = 404 Then
+        Set http = NewHttpRequest()
+        http.Open "POST", GetBaseUrl() & "/auth/login", False
+        http.setRequestHeader "Content-Type", "application/json"
+        http.send bodyJson
+    End If
     On Error GoTo 0
 
-    LogLine "POST /auth/login -> " & http.Status & " (user: " & username & ")"
+    LogLine "POST /auth/macro-login -> " & http.Status & " (user: " & username & ")"
     If http.Status = 401 Or http.Status < 200 Or http.Status >= 300 Then
         LogLine "Login failed: " & http.responseText
         Err.Raise ERR_API, "EasyPDM", T("LoginFailedPrefix") & http.responseText
@@ -1032,7 +1054,7 @@ Function ApiLogin(ByVal username As String, ByVal password As String) As Object
     Set ApiLogin = user
     Exit Function
 NetErr:
-    LogLine "POST /auth/login -> NO CONNECTION: " & Err.Description
+    LogLine "POST /auth/macro-login -> NO CONNECTION: " & Err.Description
     Err.Raise ERR_API, "EasyPDM", T("NoConnectionPrefix") & GetBaseUrl() & ": " & Err.Description
 End Function
 
@@ -1173,7 +1195,7 @@ End Function
 
 ' ============================================================================
 ' Helpers -- revision label formatting, PDM naming convention regex, nested directory
-' creation. Identical to EasyPDM.SolidWorks/EasyPDMDownload.bas.
+' creation. Identical to EasyPDM-SolidWorks-Addon/EasyPDMDownload.bas.
 ' ============================================================================
 
 ' Revisions as uppercase letters instead of digits: 1->A, 2->B, ..., 26->Z, 27->AA... --
@@ -1626,7 +1648,7 @@ Sub main()
     End If
 
     ' Which item to download is picked in the browser, not a native InputBox -- exactly
-    ' like EasyPDM.FreeCad/EasyPDMDownload.FCMacro and EasyPDM.SolidWorks/
+    ' like EasyPDM-FreeCAD-Addon/freecad/EasyPDM/download.py and EasyPDM-SolidWorks-Addon/
     ' EasyPDMDownload.bas (see BuildBrowserDownloadUrl/WaitForTicket above).
     Dim ticket As String
     ticket = NewGuid()

@@ -4,13 +4,13 @@
 
 This document is for the administrator who installs/maintains EasyPDM, and for
 developers. A description of the tool itself (what it's for and how to use it while
-designing) is in [README.md](README.md).
+designing) is on the [wiki](https://github.com/pawelcel/EasyPDM/wiki).
 
 ## Status
 
 Projects and items are created manually through the web application (uploading a file
-straight into the API's storage) or through the FreeCAD (`EasyPDM.FreeCad/`), SolidWorks
-(`EasyPDM.SolidWorks/`) or Autodesk Inventor (`EasyPDM.Inventor/`) macro, which call the
+straight into the API's storage) or through the FreeCAD add-on ([pawelcel/EasyPDM-FreeCAD-Addon](https://github.com/pawelcel/EasyPDM-FreeCAD-Addon)), SolidWorks
+([pawelcel/EasyPDM-SolidWorks-Addon](https://github.com/pawelcel/EasyPDM-SolidWorks-Addon)) or Autodesk Inventor (`EasyPDM.Inventor/`) macro, which call the
 same API.
 The earlier disk-scanning approach (`EasyPDM.Core`, `EasyPDM.Indexer`) has been removed
 from the repo — it was incompatible with the schema since migration `002` and was never
@@ -25,7 +25,7 @@ PostgreSQL 18.
 
 - **`db/schema.sql`** — the full schema from scratch (current state after all
   migrations).
-- **`db/migrations/`** — migrations `002`–`046` for an already existing database:
+- **`db/migrations/`** — migrations `002`–`086` for an already existing database:
   projects, item types, tree visibility, status/revisions, materials (+ groups/
   subgroups), attachments, BOM ordering, revision comments, login and roles, project
   properties, cascading deletes, tree root ordering, manufacturers, saved filters,
@@ -43,7 +43,14 @@ PostgreSQL 18.
   `client_nodes` so each Name 2 can have its own files, independent of the client's
   own file tree, and a new `"drawing"` attachment role (alongside `pdf`/`step`/`cad`)
   for a SolidWorks drawing (.SLDDRW) uploaded next to its Part/Assembly's own CAD
-  file. Since migration 027, files in this folder are embedded in the program
+  file; after that a project's client Name 2, closed projects, revision numbers on
+  attachments, the client's project lead, client verification, project attachments, the
+  numbering settings (digits, name in the record name), the model-image role, processes,
+  documentation languages and translations, users' first/last names, the company profile,
+  document labels, macro tokens, hashed session tokens, item change history, upload rules,
+  the drawing sheet layout of a PDF, (081) every CAD file version an item has had, and (082, 083) the
+  people on the client's side of a project with their roles, one person possibly in several, and (084) the company's side: a project's lead among users, its team with roles and who works on each assembly. Since
+  migration 027, files in this folder are embedded in the program
   (embedded resources) and applied **automatically on every startup** — see
   `MigrationRunner.cs` and "How to run" below — you no longer need to run them
   manually through psql.
@@ -59,29 +66,34 @@ PostgreSQL 18.
   database, reset before every test class). Locally: `dotnet test EasyPDM.Api.Tests`
   (the connection string defaults to a local `pdm`/`pdm_user` — overridable via the
   `EASYPDM_TEST_CONNECTION_STRING` variable, same as in CI).
-- **`EasyPDM.FreeCad/`** — two macros: `EasyPDMUpload.FCMacro` (run from within FreeCAD,
-  saves the active document, delegates the project/new-vs-existing/properties choice to
-  the browser, creates a Part/Assembly in the PDM, attaches the file, exports STEP, and
-  renames the local file to `number(name)`) and `EasyPDMDownload.FCMacro` (the opposite
-  direction: pick a Part/Assembly in the browser, fetch it together with the WHOLE tree
-  of the Assembly's components — so that `App::Link` references resolve — and open it
-  in FreeCAD right away; skips already-downloaded files, asks before overwriting an
-  older revision with a newer one). **Both macros are untested on live FreeCAD in their
-  current version** (the browser-based flow) — see `EasyPDM.FreeCad/README.md`.
-- **`EasyPDM.SolidWorks/`** — the SolidWorks counterpart of the above (VBA macros
-  `EasyPDMUpload.bas`/`EasyPDMDownload.bas`), with the same browser-based flow, STEP
-  export, and automatic assembly-tree detection. **Unverified on live SolidWorks** — see
-  `EasyPDM.SolidWorks/README.md` for details and known risks.
-- **`EasyPDM.Inventor/`** — the Autodesk Inventor counterpart of the above (VBA macros
-  `EasyPDMUpload.bas`/`EasyPDMDownload.bas`), ported from `EasyPDM.SolidWorks/` with the
-  same browser-based flow, STEP/PDF export, and automatic assembly-tree detection.
-  **Unverified on live Inventor** — see `EasyPDM.Inventor/README.md` for details and
-  known risks.
+- **FreeCAD** — lives in its own repository,
+  [pawelcel/EasyPDM-FreeCAD-Addon](https://github.com/pawelcel/EasyPDM-FreeCAD-Addon) (since 0.9): an EasyPDM
+  workbench with Upload (`upload.py`: browser-picked item, upload with STEP/PDF/preview,
+  record-name renaming, drawing sheet) and Download (`download.py`: the item with its whole
+  component tree, opened), the FreeCAD macros until 0.9 — which is why parts of this document
+  still call them "the FreeCAD macro" — plus Log in (approved in the browser), Log out, locking,
+  a document panel and the outdated-component check. Its `tools/build_templates.py` is the single source of the drawing sheet and also writes
+  `EasyPDMSheetFormat.bas` in EasyPDM-SolidWorks-Addon. Live-tested on FreeCAD 1.1.
+- **SolidWorks** — lives in its own repository,
+  [pawelcel/EasyPDM-SolidWorks-Addon](https://github.com/pawelcel/EasyPDM-SolidWorks-Addon) (moved out of `EasyPDM.SolidWorks/` after 0.9.0): VBA
+  macros `EasyPDMUpload.bas`/`EasyPDMDownload.bas`, live-tested on SolidWorks 2024 and 2026,
+  `EasyPDMSheetFormat.bas` for the drawing sheet, and a .NET Framework COM add-in with an
+  EasyPDM tab that runs the compiled macros and adds a document panel, locking and the
+  outdated-component check of its own.
+- **`EasyPDM.Inventor/`** — the Autodesk Inventor counterpart (VBA macros
+  `EasyPDMUpload.bas`/`EasyPDMDownload.bas`), ported from the SolidWorks macros; live-tested
+  on Inventor. No drawing sheet. Not developed further, as there is no Inventor licence to
+  test on any more; kept working against the server's API.
+- **SolidCraft** — lives in its own repository,
+  [pawelcel/EasyPDM-SolidCraft-Addon](https://github.com/pawelcel/EasyPDM-SolidCraft-Addon) (moved out of `EasyPDM.SolidCraft/` and
+  `EasyPDM.Companion/` after 0.9.0): a plugin (Rust → WebAssembly component) whose menu entries
+  only write requests into an outbox folder, since SolidCraft plugins have no network, and the
+  companion on the CAD workstation that serves them against this server's API, like the macros.
 - **`Dockerfile`/`Dockerfile.postgres`/`docker-compose.yml`/`install-easypdm-docker.sh`**,
   **`install-easypdm-linux.sh`/`uninstall-easypdm-linux.sh`** and **`packaging/windows/`**
   (the `.exe` installer, Inno Setup) — three deployment paths without manually assembling
   the backend/frontend/database separately, see "How to run" below.
-- **`.github/workflows/`** — seven CI workflows, all also runnable manually
+- **`.github/workflows/`** — eight CI workflows, all also runnable manually
   (`workflow_dispatch`) or via `gh workflow run <file>`:
   - `build.yml` — on every push/PR: backend build + integration tests
     (`EasyPDM.Api.Tests`, against a `postgres` service in CI) and frontend
@@ -111,10 +123,16 @@ PostgreSQL 18.
     `publish-docker-release.yml`: first checks that `MyAppVersion` (`EasyPDM.iss`) and
     `APP_VERSION` (`version.ts`) actually match the tag (fails fast otherwise), then calls
     `build-windows-installer.yml`/`build-linux-package.yml` as reusable workflows and
-    creates a **draft** GitHub Release with both artifacts attached and release notes
+    creates a **draft** GitHub Release with both installers and the Inventor macros attached
+    (the FreeCAD, SolidWorks and SolidCraft integrations are released from their own
+    repositories) and release notes
     extracted from the matching `## [X.Y]` section of `CHANGELOG.md`. Deliberately never
     publishes it automatically — someone still has to review the draft and click
     "Publish release".
+  - `reset-demo-db.yml` — daily at 02:00 UTC (or by hand): empties the public demo's
+    database (Neon) and restarts the demo app (Render deploy hook), so it rebuilds the
+    `admin`/`admin` account and the sample project as on a first start. Needs the repository
+    secrets `RESET_PSQL_URL` and `RENDER_DEPLOY_HOOK_URL`.
 
 ### Data model — items and structure
 
@@ -183,16 +201,19 @@ owning project no longer breaks that other project's structure.
 
 A Part has four **kinds** (`properties.rodzaj`), each with a different set of fields and
 a different icon in the tree: **Manufactured** (Material, Price, Additional notes),
-**Purchased** (Manufacturer, Series/Type, Subtype, Order number 1/2, Mass, Price, Additional
-notes), **Standard** (Material, Norm, Additional notes), **Client-supplied** (Client,
-Additional notes).
+**Purchased** (Manufacturer, Series/Type, Subtype, Order number 1/2, Price, Additional
+notes), **Standard** (Material, Norm, Additional notes), **Client-supplied** (Client, Name 2,
+Additional notes). **Mass** (`properties.mass`) is one field above those, shared by every kind
+and by Assemblies; the CAD integrations fill it in on upload, and changing the kind leaves it.
 
 An Assembly has three kinds of its own in the same `properties.rodzaj`: **Wykonywane**
 (manufactured), **Zakupowe** (purchased — Manufacturer, Series/Type, Subtype) and **Klienta**
 (client-supplied — Client). The strings deliberately differ from the Part ones ("Zakupowe" vs
 "Zakupowa"), because that value doubles as the numbering-prefix key — the one shared
 string is "Klienta", which shares its prefix too. Beyond its kind's fields an Assembly
-still has the generic property editor (Mass and any custom keys). Assemblies created
+has Mass and Additional information, like a Part. The generic key-value editor shows up only
+for an assembly that already carries keys of its own (typed into that editor in an earlier
+version), so they are not hidden and can still be edited or deleted. Assemblies created
 before this version have no kind and show a hint prompting you to pick one.
 
 **Client** (`properties.client`, table `clients`) — for the Client-supplied kind, on a
@@ -290,7 +311,7 @@ and has no owner — it cannot be locked. In the tree this is shown by a lock ic
 (locked by you), yellow (by someone else), open (released).
 
 An Assembly's BOM shows: position (editable by typing an integer — must be unique within
-that BOM — or by dragging the row), Name, Quantity, Material, Norm, Manufacturer, Order
+that BOM — or by dragging the row), Name, Quantity, Material, Processes, Norm, Manufacturer, Order
 number 1/2 (missing fields shown as "-"), together with nested items (parts of nested
 assemblies, position in the form `2.1`). CSV export in two variants: full (every
 occurrence listed separately) and aggregated (the same component used several times in
@@ -317,6 +338,8 @@ you can download **documentation** — a ZIP collected from all attachments with
 scope (the whole project, or a given Assembly/Part together with its subtree), with a
 choice of which file extensions to include.
 
+The FreeCAD add-on always sends the file over HTTP. A path from `GET /api/config` does not prove the client and the server share a disk: with FreeCAD on Windows and the server in Docker, `os.makedirs` happily created a local `C:\data\storage`, the copy went there, and `/register` failed; when the row already existed, a re-send reported success with nothing sent. The SolidWorks and Inventor macros still try `/register` first, but they create only the last folder level, so a storage root that does not exist on the client sends them to HTTP. The SolidWorks macro registers a same-name file again after copying it over the old one, with its version stamp (`contentVersion`, see `POST /api/items/cad-versions`), so the server records the new file; a server before 0.7 refuses that, and the copy is then left as it is.
+
 An item's number (`item_number`) comes from a single, global PostgreSQL sequence —
 deleting an item does NOT automatically free its number (standard sequence behavior).
 An administrator can manually rewind the sequence to a given number (Settings →
@@ -334,7 +357,7 @@ file's name out of this number, so the name lives on disk and inside `item_attac
 where nothing can rewrite it after the fact. `ItemNumbering.Label` composes the three
 parts in one place and the API ships the result as `itemNumberLabel` next to
 `itemNumber`/`itemNumberPrefix` — the same pattern as `revisionLabel`, so that the web
-frontend and the three CAD macros never compose it themselves (and never disagree).
+frontend and the CAD integrations never compose it themselves (and never disagree).
 
 The one exception is a mistake caught early: changing a Part/Assembly's kind recomputes
 the prefix for as long as the item has no attachment in any of the dedicated slots
@@ -344,6 +367,12 @@ nothing. Once a dedicated slot is filled, `PATCH /properties` REFUSES a kind cha
 outright rather than applying it with a stale prefix, and the item payload carries
 `kindLocked` so the UI can grey the buttons out. Only a real change is refused — resending
 the same kind passes. The number itself never changes.
+
+The item's name follows the same rule, since it is part of the record name and so of the file
+name, `C0005(plate).A.sldprt`. `PATCH /name` refuses a real change once a dedicated slot is
+filled, and the payload carries `nameLocked`. The exception is an item frozen without the
+name in its record name (`item_number_with_name = false`, `C0005.A.sldprt`): the name never
+reaches the file there, so it stays editable.
 
 The full name of an item — its **record name**, composed once by `ItemNumbering.RecordName`
 and shipped as `recordName` — reads `prefix + padded number` immediately followed by the name
@@ -370,7 +399,7 @@ reached an item's material field. Inventor has no equivalent expression, so ther
 properties hold a snapshot read from `ComponentDefinition` at upload time and need a re-upload
 to refresh.
 
-FreeCAD stores neither, so its macro computes both at upload and sends them straight to
+FreeCAD stores neither, so its add-on computes both at upload and sends them straight to
 `PATCH /properties`, with no document property in between (`part_material_and_mass`). It looks
 only at the part's final solids — visible `Part::Feature` objects that no other `Part::Feature`
 consumes and that have a volume — so sketches, intermediate features and hidden helper bodies
@@ -378,6 +407,8 @@ do not count. The material is sent only when all those solids share one that is 
 "Default"; the mass, volume × density, only when every solid has a material with a density,
 because a partial sum would be a plausible-looking wrong number. A very small mass is written
 out in plain decimals rather than as `1.58e-05`. Assemblies are skipped, as in the other two.
+
+FreeCAD also shows names inside the file, so a renamed file alone is not enough: inserting a component lists object labels, and the assembly tree lists the labels of its links, which were copied from the object at insertion ("Body", then "Body001"). `_label_main_object` therefore gives a part's single final solid, or the outermost `App::Part` holding it, the record name without the revision, and `_label_links` gives an assembly's links the record names of their components. A linked document counts as a PDM file when its label equals its file name and carries the revision, the pair the macro itself sets, so no server lookup is needed. A label that already is the record name, or that name plus FreeCAD's numeric suffix for a second copy, is left alone. Since what reaches the PDM is the file on disk, `_save_local_as_pdm_name` saves even when the path does not change; without that a re-sent assembly went up with its old labels.
 
 #### sparkCAD part numbers (V1)
 
@@ -393,7 +424,7 @@ An item takes a number through `items.part_number` (parts and assemblies only). 
 enforces the rules, so every way of creating an item is held to them: the foreign key refuses a
 number the vault did not issue, and the `items_claim_part_number` trigger stamps `used_at` on the
 number and refuses one that already has it, so a number stays used even after its item is
-deleted (`db/migrations/060_part_numbers.sql`). `PartNumbers.RefusalFor` turns those refusals
+deleted (`db/migrations/087_part_numbers.sql`). `PartNumbers.RefusalFor` turns those refusals
 into 400 (not issued) and 409 (already used).
 
 Reserve numbers (the Fusion add-in's "Get part numbers", logged in as usual):
@@ -447,6 +478,81 @@ name the catalog did not have until the upload landed. The macros read the mater
 document rather than from a list, so without this the item would carry a material that could
 neither be picked again nor used as a filter. Only the name is created; group and subgroup
 stay empty.
+
+**Processes** (`processes`, migrations 061 and 062, the "Processes" menu) are a catalog like
+materials: a name and optional description in each documentation language (see below), and
+`for_parts`/`for_assemblies`, at least one of them true. Names are not unique (062 dropped 061's `lower(name)` index): "Hardening" to 50 HRC and
+"Hardening" by induction are one process with two specifications, told apart by the
+description. A manufactured Part ("Wykonywana") or Assembly ("Wykonywane") therefore stores
+its choice in `properties.processes` as `{id, name, description}` objects: the id tells the
+variants apart, and the copied name and description keep a released item at the
+specification it was released with when the catalog entry is edited or deleted. A process
+already chosen keeps its copy; a newly chosen one takes the catalog's current text. Entries
+whose id is no longer in the catalog stay listed so they can be unticked, and a plain string
+(the format before variants) still reads as a name. Switching the kind away from
+manufactured clears the list with the other fields of that kind. The picker is a multiple
+combobox that opens on click and filters by name and description; the picks are not shown
+as chips inside the field but listed below it at body size, each with an × (Escape, which
+in Base UI's multiple mode clears the selection, is ignored). The catalog view filters by
+text and by applies-to. The add dialog's name field suggests
+existing processes and notes when a name is already used, without stopping a new variant.
+The BOM shows the processes as a column after Material, and both CSV exports carry them as
+the last column, `Name (description)` comma-separated, so existing columns keep their
+positions. Clearing the database in Settings has the catalog as a category of its own.
+
+**Documentation languages** (`project_languages`, migration 063, Settings → Language) are
+independent of the per-browser interface language. A code is 1–3 letters A–Z — a CHECK
+backs it and the API upper-cases what was typed — because it will end up in field and
+column names; names are unique regardless of case. Exactly one row is `is_default`: a
+partial unique index forbids two, the switch runs in one transaction, and the default
+cannot be deleted. The list is seeded with English (default) and Polish.
+
+A project (migration 064) has `main_language_id`, defaulted through
+`default_project_language_id()` so that every INSERT gets it, the sample project included.
+It is a snapshot: changing the default later does not move existing projects.
+`multilingual` with `project_language_links` lists a multilingual project's languages,
+always including the main one (the API adds it); a monolingual project has an empty list.
+They are saved through their own `PATCH /api/projects/{id}/languages`, for the same reason
+as `/closed`. A language used by a project cannot be deleted (`ON DELETE RESTRICT`, which
+PostgreSQL reports as 23001, mapped to 409).
+
+Process names and descriptions live in `process_texts`, one row per language. Migration
+065 moved the old `processes.name`/`description` to the language that was the default at
+the time and dropped the columns; since 061 and 062 assume `processes.name`,
+`db/schema.sql` marks them and 065 as applied so a fresh install does not run them against
+a schema without it. The catalog shows the default-language text, or another language's
+with `languageId` saying which; the add/edit dialog writes the default language and `PUT
+/api/processes/{id}/texts` replaces all languages at once. A language holding some
+process's only name cannot be deleted. A picked process also copies `texts` into its
+`properties.processes` entry, so the item panel, the BOM and the CSV exports show it in
+the main language of the project it is viewed in (the BOM root's project for CSV) while
+keeping the snapshot rule; the frontend passes that language through a small context set
+by the item panel and the add dialog.
+
+An item's name is in its project's main language; translations go to
+`properties.nameTexts` (`{languageId, name}`), so they follow the normal properties rules.
+`GET /api/item-names?languageId=&itemType=` gathers every part's or assembly's names in
+all languages and returns those in the requested language with the others as translations;
+the add dialog suggests them and copies the translations when the typed name equals a
+suggestion.
+
+**Labels in documents** (`document_labels`, migration 069, Settings → Language) hold the
+text the program puts into generated documents — for now the BOM CSV headers, later the
+drawing title block fields. A row exists only for a label an administrator changed;
+otherwise `DocumentLabels` falls back to the built-in text for the language code
+(PL/EN/DE) and then to English, since documentation languages are created under arbitrary
+codes. Saving an empty text, or one equal to the built-in, deletes the row so the label
+keeps following the built-in.
+
+An assembly's child list is part of what is released: `POST/DELETE .../children`, the
+position and reorder endpoints and creating a node with a `parentId` refuse a parent
+outside `w_pracy` (`StructureEndpoints.StructureLocked`). Only the parent's status
+matters, so a released item can still become a component of an assembly in progress. `GET
+/api/items` takes an optional `limit` (the whole database view sends 500) and sets
+`X-Truncated: true` when more rows matched; without it the list is complete, as the macros
+and pickers expect. Migration 070 adds catalog `texts` to process entries of items in
+`w_pracy` that predate them; the item panel offers a manual refresh from the catalog for
+entries that differ from it.
 
 ### Selecting several items in the tree
 
@@ -544,6 +650,8 @@ That first open no longer shows a message box, because the first browser-open of
 focus by itself — the Windows rule above only bites from the second onwards. A normal run is
 therefore one tab and no clicks, against one tab and one click per component before.
 
+The main document, sent last, takes the same route, without the `component` flag, so its form keeps the project and parent pickers. It used to build a deep link every time, which left a second tab at the end of each assembly upload for that one form. A single part has no tab of its run yet, so it opens one as before. The picker in that form, like the one for downloading, is sorted newest number first in `PendingTicketBanner`; `GET /api/items` still returns name order for the screens that rely on it.
+
 Once a tab has claimed a request, the macro calls `AppActivate "EasyPDM"` to hand focus back.
 The CAD program comes forward in between for a good reason — for the previous component it saved
 the file, exported the STEP and redrew the graphics window for the screenshot — but the next
@@ -578,6 +686,8 @@ back to FreeCAD on purpose. The window is matched by the app's full `<title>` at
 its caption: matching on "EasyPDM" alone was ruled out by a probe of a live session, where a
 Shotcut project called `EasyPDM2.mlt` would have been raised instead. Outside KDE it falls
 back to `wmctrl`/`xdotool` (X11), and on Windows none of this runs.
+
+The same KWin route works the other way round in the add-on's Download. Its summary opens right after the item was picked in the browser, so as a parentless window it stayed hidden behind it. `_show_on_top` first asks KWin to activate FreeCAD's window, matched by process id and, for a sandboxed FreeCAD whose pid KWin does not see, by window class, and then opens the box with the main window as its parent.
 
 That is also why the app itself can call the person back: when a request is taken and the tab
 does not have focus, it shows a desktop notification whose click switches to it. A click is
@@ -727,9 +837,15 @@ go up — and the file list cannot say so, because from its point of view nothin
 
 ### Login, roles, and project access
 
-Every request to `/api/*` (except `/api/auth/login`) requires being logged in — a
-session is a random token in an httpOnly cookie (`pdm_session`, 30-day validity), stored
-in the `sessions` table. Passwords are stored as PBKDF2 (a custom implementation in
+Every request to `/api/*` requires being logged in, except the ways in: `/api/auth/login`,
+`/api/auth/macro-login`, `/api/auth/browser-login` and the two anonymous steps of the browser
+sign-in, `/api/auth/device/start` and `/api/auth/device/token` (`DeviceLoginEndpoints.IsAnonymous`).
+A browser session is a random token in an httpOnly cookie (`pdm_session`, 30-day validity); the
+`sessions` table keeps only its SHA-256, so reading the table gives no working session. CAD
+programs get a **macro token** instead (`macro_tokens`, also stored as a hash, valid for a year),
+from the password login or from the browser sign-in, sent in the same cookie; each is listed with
+its program under Settings → Users and can be revoked there.
+Passwords are stored as PBKDF2 (a custom implementation in
 `PasswordHasher.cs`, using only `System.Security.Cryptography` — no extra NuGet
 packages).
 
@@ -742,6 +858,72 @@ sure at least one administrator always remains (the last one cannot be deleted o
 demoted). Language and Appearance settings are available to everyone; Users, File
 storage, and Logs only to the administrator.
 
+`system_state.release_admin_only` (Settings → Users, off by default) limits the move to
+"released" to administrators. `PATCH /status` enforces it, not just the UI, because the CAD
+macros change status too; promoting an assembly's components rides on the same request, so
+a refusal for the assembly stops them as well. `GET /api/settings/release-policy` is open to
+every logged-in user, so the status buttons can grey "Released" out with an explanation
+instead of failing on click; only `PATCH` is admin-only. Items already released are left
+alone.
+
+**People stamped into the drawing PDF** (`DrawingStamp.cs`). "Drawn by" is whoever sends
+the current revision for review and "approved by" whoever releases it
+(`TitleBlockEndpoints.SignaturesAsync`, the same data the macros get) — the person who
+finished a drawing and sent it on answers for it. Neither is known when the drawing is
+exported, and a released item cannot be uploaded again, so the Upload macros leave DRAWN BY
+empty and the server fills both in: when `PATCH /status` moves an item (and any components
+promoted with it) to `sprawdzany` or `wydany`, it writes the names and dates it knows into
+the item's latest `pdf` attachment at the EasyPDM title block's fields, in osifont embedded in
+the assembly (PDFsharp, no system fonts needed). Whatever the fields showed is painted white
+first, so a second review or an older macro's value is replaced, not overprinted. Only a PDF
+the macros marked as exported from an EasyPDM sheet is touched:
+`item_attachments.sheet_layout` (`easypdm-A3` / `-A2` / `-A1`, migration 080), sent as the
+`sheetLayout` form field next to `role=pdf` and ignored for any other role or value; the mark
+is cleared after the release stamp, so a released file is never stamped again. Every page of
+that sheet size is stamped (one title block per sheet); a rotated page or one of another size
+is left alone. The stamped file **replaces** the original (no unstamped copy is kept) and
+`file_size` / `file_hash` follow it. It runs after the status change is committed and is best
+effort: a PDF that cannot be stamped is logged and left as it is, and the change stands. The
+CAD file itself is not changed — the FreeCAD add-on's Download still fills the sheet when the
+file is opened.
+
+`users.first_name`/`last_name` (migration 066) are kept apart from `display_name` for the
+drawing title block. `POST /api/users` requires them; accounts from before 066 and the
+default `admin` have NULL until edited, and a blank value is refused rather than clearing
+a name.
+
+`system_state.catalogs_admin_only` (Settings → Users, off by default) limits changes to
+the catalogs to administrators. A middleware in `Program.cs` refuses every non-GET request
+under `/api/materials`, `/api/processes`, `/api/manufacturers` and `/api/clients` from an
+ordinary user (`CatalogPolicy`), so a new endpoint under those paths is covered without
+anyone remembering a check; `StartsWithSegments` compares whole segments, which keeps
+`/api/client-verifications` out. Describing items is untouched — an item stores its
+material and processes itself. `GET /api/settings/catalog-policy` is readable by everyone
+so the catalog views can hide their edit controls.
+
+CAD macros log in through `POST /api/auth/macro-login` (`macro_tokens`, migration 071): a
+random `pdmm_…` token stored only as a SHA-256 hash, valid for a year, listed and
+revocable in Settings → Users, and deleted when the user's password changes. The response
+has the same shape as `/auth/login` and the token travels in the same `pdm_session`
+cookie, so the macros only changed their login URL (with a 404 fallback to `/auth/login`
+for older servers); the middleware accepts either a session or a macro token.
+`/auth/logout` revokes a macro token too. A browser-bridge ticket issued for a macro token
+makes `/auth/browser-login` create a separate browser session, so the macro token never
+reaches the browser.
+
+**Device login** (`DeviceLoginEndpoints.cs`) signs a program in without its ever seeing the
+password: the program calls `POST /api/auth/device/start` (no login) and gets a secret
+256-bit device code and a short user code (`ABCD-EFGH`, no 0/O/1/I), then opens the browser
+on `/?deviceLogin=<user code>`. The web app shows which program asks and the code (the dialog
+survives the login screen, like the macro tickets), and **Allow** issues an ordinary macro
+token for the logged-in person through the same `AuthEndpoints.IssueMacroTokenAsync` as
+`macro-login`. The program polls `POST /api/auth/device/token` and receives the token once
+(202 while pending, 403 when denied, 410 when expired or already handed out). Requests live
+in memory for ten minutes, at most 500 at once since starting one needs no login; only
+`start` and `token` are exempt from the auth middleware. Every CAD integration signs in this
+way: the FreeCAD add-on, the SolidWorks and Inventor macros (`LoginInBrowser`, which the
+SolidWorks add-in runs), and the SolidCraft companion.
+
 If the `users` table is empty when the API starts, it sets up a default
 **`admin` / `admin`** account on its own (see the console on first run) — change this
 password right after logging in (`PATCH /api/auth/password`, or from within the web
@@ -750,9 +932,11 @@ application).
 ### Notifications
 
 Notifications (`notifications`/`notification_preferences` tables) are addressed to a
-specific user and fired for ten event types: an owned item entering review/released/
+specific user and fired for thirteen event types: an owned item entering review/released/
 reverted to in-progress (`status_review`/`status_released`/`status_regressed`), a new
-revision (`new_revision`), being assigned to or removed from a project
+revision (`new_revision`), a client verification result on an item you created
+(`client_verification_needs_work`/`client_verification_verified`), the report of a finished
+CAD upload or download (`cad_transfer_finished`), being assigned to or removed from a project
 (`project_assigned`/`project_unassigned`), an assigned project being deleted
 (`project_deleted`), your password being changed by an admin (`password_changed`), low
 disk space on the storage (`low_disk_space`, administrators only), and the one-time
@@ -764,19 +948,47 @@ a notification can be marked read or deleted (`DELETE /api/notifications/{id}`).
 
 ### API endpoints
 
+Error messages returned by the server (the plain-text bodies of 400/403/404/409 responses)
+and the server logs are in English, whatever the interface language. The web application
+shows its own translated text where it recognises a case (e.g. a 409 on a duplicate name)
+and the server's message otherwise; the CAD macros show the server's message as it is.
+
 | Method | Path | What it does |
 |---|---|---|
-| POST | `/api/auth/login` \| `/logout` | login / logout — login is the only endpoint that doesn't require a session |
+| POST | `/api/auth/login` \| `/logout` | login / logout — login, like the other ways in (`macro-login`, `browser-login`, `device/start`, `device/token`), needs no session |
 | GET/PATCH | `/api/auth/me` \| `/password` | the logged-in user's data / changing YOUR OWN password |
 | POST | `/api/auth/browser-bridge-ticket` | mints a one-time, short-lived login-bridge ticket for the caller's own session |
 | GET | `/api/auth/browser-login` | exchanges a bridge ticket (not the raw session token) for a browser cookie, for CAD macros (opens the browser already logged in) |
+| POST | `/api/auth/macro-login` | CAD macro login — a separate, revocable macro token in the same response shape as `/auth/login` |
+| POST | `/api/auth/device/start` \| `/api/auth/device/token` | device login, no session needed: start a request (device code + user code), then poll for the macro token once it is approved |
+| GET / POST | `/api/auth/device/{userCode}` \| `/approve` \| `/deny` | the browser side of device login: which program asks, allow (issues it a macro token for the logged-in user), refuse |
+| GET/DELETE | `/api/macro-tokens[/{id}]` | logged-in macro tokens — the administrator sees and revokes all, a user only their own |
 | GET/POST/PATCH/DELETE | `/api/users[/{id}]` | account management — **administrator only** |
 | GET/POST/PATCH/DELETE | `/api/projects[/{id}]` | list/create/edit/delete a project (writes — administrator only; list filtered by access) |
+| PATCH | `/api/projects/{id}/closed` | close / reopen a project (its own endpoint so it cannot race a save of the project's form) |
+| GET/POST | `/api/projects/{projectId}/attachments` | the project's order documents: quote, order confirmation (several files each) and other |
+| GET/POST | `/api/projects/{projectId}/contacts` | people on the client's side of the project with their roles; added from the client's contacts and those of the project's Name 2 (POST: administrator) |
+| PATCH/DELETE | `/api/projects/{projectId}/contacts/{id}` | change the role of one entry (a row: a person can be on a project several times with different roles) / take it off (administrator); a change of the project's client or Name 2 drops the people who no longer belong |
+| GET | `/api/projects/{projectId}/team` | the company's side of a project: its lead, the people taking part with their roles, and the users who can be picked (with access to the project, or administrators) |
+| PUT | `/api/projects/{projectId}/lead-user` | set or clear the project's lead in the company (administrator) |
+| POST/PATCH/DELETE | `/api/projects/{projectId}/team[/{id}]` | add a person with a role / change the role of one entry / take it off (administrator); losing access to the project takes a person off its team and its assemblies |
+| GET/POST | `/api/items/{itemId}/assignees` | who works on an assembly, from its project's team or lead; `canEdit` only for the project's lead, who assigns them; the person assigned gets an `assembly_assigned` notification (migration 085) |
+| PUT/DELETE | `/api/items/{itemId}/assignees/{userId}[/lead]` | make a person the assembly's lead (one at a time) / unassign them |
+| GET | `/api/my-work` | "My work": the projects the caller takes part in, their assigned assemblies (all with people on them in a project they lead) and the progress entries, with `canDelete` / `canReport` |
+| POST | `/api/items/{itemId}/progress` | add a progress entry (note, percent) — someone assigned to the assembly |
+| DELETE | `/api/progress/{id}` | the author's latest entry, within `progress_delete_minutes` and before review |
+| PUT | `/api/progress/{id}/review` | the project's lead accepts an entry or adds remarks (comment required); the author gets a `progress_reviewed` notification |
+| GET/PATCH | `/api/settings/progress-policy` | minutes an author can still delete their latest entry (PATCH: administrator; migration 086) |
+| GET/DELETE | `/api/project-attachments/{id}/download`, `/api/project-attachments/{id}` | download / delete one of them |
+| GET | `/api/projects/{projectId}/client-verifications` | the project's client verification overview (needs work / in progress / verified) |
+| GET/POST | `/api/projects/{projectId}/items/{itemId}/client-verifications` | an item's verification record in that project / add an entry (result, comment, attachments) |
+| GET/DELETE | `/api/client-verification-attachments/{id}/download`, `/api/client-verifications/{id}` | download an entry's attachment / delete an entry — administrator only |
 | GET/POST/DELETE | `/api/project-users`, `/api/projects/{projectId}/users/{userId}` | managing user-to-project assignments — **administrator only** |
-| GET | `/api/items?search=&tag=&projectId=` | filtered item list (filtered by project access) |
+| GET | `/api/items?search=&tag=&tag=&projectId=` | filtered item list (filtered by project access); `tag` may repeat, and an item must carry all of them |
 | GET | `/api/items/{id}` | item details |
 | GET | `/api/items/by-number/{itemNumber}` | item details by item number instead of guid — used by the SolidWorks macro to resolve a Drawing (.SLDDRW) to the Part/Assembly it documents |
 | POST | `/api/projects/{projectId}/nodes` | creates a Folder/Part/Assembly/File without an upload (optionally with a ticket for a CAD macro, and for a Part/Assembly an optional vault `partNumber`) |
+| POST | `/api/nodes` | the same without a project — an item reachable only through "Whole database", or a CAD assembly component attached to its parent by `parentId` |
 | POST | `/api/projects/{projectId}/items` | **multipart/form-data**: file upload (optional `parentId`) |
 | GET | `/api/items/{id}/file` | download the uploaded file |
 | POST | `/api/items/{id}/duplicate` | duplicates a Part/Assembly (new number, status, owner) |
@@ -785,6 +997,8 @@ a notification can be marked read or deleted (`DELETE /api/notifications/{id}`).
 | POST | `/api/items/{id}/lock` \| `/release` | lock (take ownership) / release an item |
 | DELETE | `/api/items/{id}` | complete deletion (recurses through Folders only — an Assembly's components are never deleted with it) — **administrator only** |
 | GET | `/api/projects/{projectId}/relations` | parent-child relations (structure/BOM) of a given project |
+| GET | `/api/items/{id}/children` \| `/descendants` | an item's direct children / the item and its whole subtree, each item once, parent first (what Download fetches; feeds the transfer list up front) |
+| POST | `/api/items/cad-versions` | whether a CAD client's local copies of components are the current CAD file: per component `current` / `older` / `unknown` / `none`, by the version stamp written into the file (`contentVersion`) or, without one, its SHA-256 (`fileHash`), with the current file's revision, uploader and date |
 | POST/DELETE | `/api/items/{parentId}/children[/{childId}]` | add/detach a child item |
 | PATCH | `/api/items/{parentId}/children/{childId}/position` \| `/reorder` | change BOM position (a single position or the whole new order) |
 | PATCH | `/api/projects/{projectId}/roots/reorder` | change the order of a project's tree roots |
@@ -794,10 +1008,22 @@ a notification can be marked read or deleted (`DELETE /api/notifications/{id}`).
 | GET | `/api/projects/{projectId}/documentation/extensions`, `/documentation` | the same, for a whole project |
 | GET | `/api/tags` | tag list |
 | POST/DELETE | `/api/items/{id}/tags[/{tagName}]` | tag management |
+| GET | `/api/settings/tags` | every tag with its item count (admin only) |
+| DELETE | `/api/settings/tags/{tagName}` | delete a tag from the whole database, released items included (admin only) |
 | PATCH/DELETE | `/api/items/{id}/properties[/{key}]` | property management (locked outside the `w_pracy`/in-progress status and while owner-locked — exception: price fields) |
 | GET | `/api/items/{id}/revisions` | revision comment history (only revisions with a comment) |
+| GET | `/api/items/{id}/title-block` | data for a drawing title block, in the home project's main language: field labels, name (+ translations if the project is multilingual), drawing number, revision, material, drawn by / approved by with dates (current revision only), processes, revision table (B, C, …), company name and logo |
 | GET | `/api/items/{id}/history` | full history: creation, status changes, revisions, attachment added/removed, owner lock/release (when/who/description), chronologically |
 | GET/POST/PATCH/DELETE | `/api/materials[/{id}]` | material catalog (name + group/subgroup) |
+| GET/POST/PATCH/DELETE | `/api/processes[/{id}]` | process catalog (name, description, `forParts`/`forAssemblies`) |
+| PUT | `/api/processes/{id}/texts` | a process's name and description in every language at once |
+| GET/POST/PATCH/DELETE | `/api/project-languages[/{id}]` | documentation languages — read by everyone, written by the administrator |
+| PUT | `/api/project-languages/{id}/default` | sets the default documentation language — administrator only |
+| PATCH | `/api/projects/{id}/languages` | a project's main language, multilingual flag and languages — administrator only |
+| GET | `/api/item-names?languageId=&itemType=&search=` | existing part/assembly names in a language, with their translations |
+| GET/PUT | `/api/document-labels/{languageId}` | labels in documents (CSV headers) for one language — read by everyone, written by the administrator; an empty text restores the built-in |
+| GET/PATCH | `/api/settings/company` | company name and whether a logo exists — read by everyone, changed by the administrator |
+| GET/PUT/DELETE | `/api/settings/company/logo` | the logo itself (PNG/JPEG, up to 2 MB, type checked by content; stored in the database) — writes administrator only |
 | GET/POST/PATCH/DELETE | `/api/manufacturers[/{id}]`, `/api/manufacturers/{id}/contacts[/{contactId}]`, `/api/manufacturers/{id}/product-types[/{typeId}][/subtypes[/{subtypeId}]]` | manufacturer catalog + contact people + series/types and their subtypes |
 | GET/POST/PATCH/DELETE | `/api/clients[/{id}]`, `/api/clients/{id}/contacts[/{contactId}]`, `/api/clients/{id}/name2[/{name2Id}]` | client catalog + contact people + their Name 2 list |
 | GET/POST/PATCH/DELETE | `/api/clients/{id}/nodes[/{nodeId}]`, `/nodes/folder`, `/nodes/file`, `/nodes/{nodeId}/file`, `/nodes/search` | a client's own document tree (folders/files — upload/download/rename/delete/search) |
@@ -805,13 +1031,21 @@ a notification can be marked read or deleted (`DELETE /api/notifications/{id}`).
 | GET/POST/DELETE | `/api/saved-filters[/{id}]` | saved filter sets for the "Whole database" view (private per user) |
 | GET/POST/DELETE | `/api/notifications[/{id}]`, `/{id}/read`, `/read-all` | notification list / mark read (one or all) / delete — for the logged-in user |
 | GET/PATCH | `/api/notification-preferences` | per-type notification opt-out for the logged-in user |
-| GET/POST | `/api/create-tickets/{ticket}`, `/attach-existing` | CAD macro ↔ browser correlation (see `EasyPDM.FreeCad/README.md`) |
+| GET/POST | `/api/create-tickets/{ticket}`, `/attach-existing` | CAD macro ↔ browser correlation (see the FreeCAD add-on's `docs/README.md`) |
 | GET/POST | `/api/drawing-tickets/{ticket}`, `/resolve` | SolidWorks macro ↔ browser correlation for "which item does this Drawing belong to" when its views reference more than one already-linked item |
-| GET | `/api/config` | file storage location (used e.g. by the FreeCAD macro) |
+| PUT/GET/DELETE | `/api/cad-requests` | a CAD program leaves a form request for the open browser tab instead of opening a new one / the tab polls for it / handled or abandoned |
+| POST/GET | `/api/cad-requests/take` \| `/taken` | the tab claims a request / the CAD program asks whether it was claimed (flat `1`/`0`) |
+| PUT/PATCH/GET/DELETE | `/api/progress` | the transfer list: a CAD program declares its files / marks them off / the browser polls / the person closes the list |
+| POST/GET | `/api/progress/finish` \| `/cancel` \| `/cancelled` | the run ended (leaves the report in notifications) / the person asks to stop / the CAD program asks whether to stop (flat `1`/`0`) |
+| GET | `/api/config` | file storage location (used by the SolidWorks and Inventor macros) |
 | GET/POST | `/api/settings/storage`, `/storage/move`, `/backup`, `/restore` | storage location/stats, moving it, backup (pg_dump + files in a ZIP), restore from backup — **administrator only** |
+| POST | `/api/settings/storage/clear-database` | Settings → File storage → Danger zone: clears the chosen categories (projects and items, materials, processes, manufacturers, clients, company); accounts and server settings stay — **administrator only** |
+| GET/PUT | `/api/settings/upload-rules` | per-extension upload size limits — **administrator only** |
 | GET/PATCH | `/api/settings/backup-schedule` | automatic backup schedule (enable/disable, frequency, day, time, number of kept copies) — **administrator only** |
 | GET/PATCH | `/api/settings/item-number-prefixes[/{rodzaj}]` | item number letter prefixes per kind (the 4 Part kinds plus `Zlozenie` = manufactured assembly; purchased/client assemblies reuse the Part kind's prefix) — **administrator only** |
 | GET/PATCH | `/api/settings/item-number-format` | number format for items created from now on: `digits` (minimum width to zero-pad to, 0 = no padding) and `withName` (whether the item's name is appended in brackets). Both optional on PATCH and saved independently, since they are two separate sections in the UI; frozen onto each item as it is created — **administrator only** |
+| GET/PATCH | `/api/settings/release-policy` | whether only administrators can set "released" (`adminOnly`); read by everyone, changed by the administrator |
+| GET/PATCH | `/api/settings/catalog-policy` | whether only administrators can change the catalogs (`adminOnly`); read by everyone, changed by the administrator |
 | GET/POST | `/api/settings/item-number-sequence`, `/reset` | preview/rewind the item number sequence — **administrator only** |
 | POST | `/api/part-numbers/reserve` | reserves the next `count` sparkCAD numbers of one kind for the logged-in user (see "sparkCAD part numbers (V1)") |
 | GET | `/api/part-numbers/{partNumber}` | who reserved a sparkCAD number and when, and the item using it |
@@ -858,6 +1092,25 @@ npm run dev      # http://localhost:5173
 
 For deployment: `npm run build` in `EasyPDM.Web/` overwrites `EasyPDM.Api/wwwroot/` —
 `dotnet run` serves the result at `http://localhost:5000` with no extra configuration.
+
+### Allowed file types (optional)
+
+By default the server accepts every file type and size. Settings → File storage → **Allowed
+file types** (administrators) turns limits on for every endpoint that stores a file — items,
+item and project attachments, client files and client-check evidence:
+
+- Once the list holds at least one extension, only those types are accepted; any other type,
+  and a file with no extension, is refused with 415.
+- Each extension has its own size limit in MB (empty = no limit); a larger file is refused
+  with 413. A request body over the largest limit on the list (plus 16 MB for the form around
+  it) is refused before it is read, so an oversized upload is never written to a temporary
+  file first. If any type has no limit, the request body has none either.
+- "Add the types the CAD macros use" adds the extensions the macros send (model and drawing
+  files, STEP, PDF, the preview image), so a list cannot cut the macros off by accident.
+
+The rules live in the `upload_rules` table (migration 079), behind `GET`/`PUT
+/api/settings/upload-rules`. The backup restore is exempt: it is admin-only and holds the
+whole file store.
 
 ### Docker (recommended for server deployment)
 
@@ -932,18 +1185,10 @@ docker compose pull
 docker compose up -d
 ```
 
-> As long as the repo (and the GHCR package) is private, `curl` above and
-> `docker compose pull` require authentication — `curl` with an `Authorization: Bearer
-> <token>` header, and before `docker compose pull` also `docker login ghcr.io -u
-> <login> -p <token>` (a token with the `read:packages` permission). Once the
-> repo/image is made public, no login will be needed anymore.
->
-> **One-time, after the first publish**: EVERY package in GHCR defaults to PRIVATE
-> regardless of the repo's own visibility — you need to switch it to public manually
-> once, for BOTH packages (GitHub → the repo's **Packages** tab → `easypdm-api` /
-> `easypdm-postgres` → **Package settings** → **Change visibility**), otherwise
-> `docker compose pull` without a prior `docker login` gets a 403/404 even on a public
-> repo.
+> The repository and both images are public, so neither `curl` nor `docker compose pull` needs
+> a login. (A newly published GHCR package starts out private whatever the repository's
+> visibility; both were switched to public once, under the repository's **Packages** →
+> package → **Package settings** → **Change visibility**. A new package would need the same.)
 
 **Update** this way: `docker compose pull && docker compose up -d` — no `git pull`
 (there's nothing to pull, you don't have the repo here), it simply fetches whatever
@@ -1006,13 +1251,11 @@ application, and explicitly **restarts the service** (`systemctl restart`, not j
 applies new database migrations on its own automatically on startup — nothing extra
 needs to be done manually.
 
-> The script builds from this repository's sources (like `run.sh`, only as a persistent
-> service instead of a foreground process) — there isn't (yet) a separate, ready-made
-> binary release to download. The self-contained published executable itself was
-> actually run and checked (serves the frontend, logs), and the systemd unit's content
-> was verified with `systemd-analyze verify`; the full script run (creating the
-> role/database/system account via `sudo`) hasn't been executed end-to-end yet — watch
-> the output on first run and report anything that doesn't work.
+> From a checkout the script builds from this repository's sources (like `run.sh`, only as a
+> persistent service instead of a foreground process); the ready-made package below skips the
+> build. Both paths run end to end in CI on a clean Ubuntu runner — install, check that the
+> service answers, update, uninstall (`test-linux-installer.yml` for the checkout,
+> `build-linux-package.yml` for the package).
 
 #### Ready-made package (no local .NET SDK/Node.js needed)
 
@@ -1110,9 +1353,9 @@ schema.
 > were caught and fixed along the way (among others: no local `const` sections in
 > functions, `LoadStringFromFile` requiring `AnsiString`, no `Randomize`/`RandSeed`/
 > `GetTickCount` — there is no documented way to manually seed the built-in `Random`, so
-> it's used as-is). The actual end-to-end installation on a live machine with
-> PostgreSQL hasn't been manually tested yet — watch the process on first run and
-> report anything that doesn't work.
+> it's used as-is). `build-windows-installer.yml` also installs the result on a Windows runner
+> with PostgreSQL, twice (a fresh install and a simulated update), and checks that the service
+> starts and the server answers.
 
 First login: **`admin` / `admin`** (the account is created automatically if the `users`
 table is empty — see "Login, roles, and project access" above). Change this password
@@ -1120,8 +1363,8 @@ right after logging in.
 
 ## Known limitations
 
-1. **No validation of uploaded file/attachment size or type** — any file goes through,
-   regardless of extension or size.
+1. **Uploads are not limited by default** — any file type and size goes through until an
+   administrator sets up "Allowed file types" (see above).
 2. **File storage (`storage/`) is a plain folder on the server's disk.** Backup/restore
    from Settings packs a `pg_dump` of the database together with the file storage into
    one ZIP; it can be downloaded manually, or you can enable an automatic backup
@@ -1130,23 +1373,30 @@ right after logging in.
    `ScheduledBackupService` in the background, saved to a separate `backups/` directory
    (independent of `storage/`, so a backup doesn't pack itself), with a configurable
    number of kept recent copies (14 by default — older ones are automatically deleted).
-   File versioning on a revision change only works today in the FreeCAD macro flow
-   (`storage/components/`, one file per revision, see `EasyPDM.FreeCad/README.md`) —
-   plain attachments added from the web application have no automatic link to the
-   revision number.
-3. **Not every operation records "who did it"** — creating an item (`created_by`), a
-   status change, a revision comment, adding/removing an attachment, and owner
-   lock/release already do (visible in the "History"), but e.g. changing
-   properties/name/tags does not record the author.
+   Restoring runs `pg_restore` as the connection string's role with `--no-owner
+   --no-privileges` (a backup from another deployment has another owner and other GRANTs),
+   then applies pending migrations at once, so a backup from an older version is usable
+   without a restart. File paths in the database are absolute, so the backup ZIP carries
+   `storage-root.txt` and the restore rewrites every path column listed in
+   `StoragePaths.FileTables` onto this server's storage; for older backups without that
+   file each path is found by its tail inside the restored storage. Moving the storage
+   uses the same table list.
+   One CAD file per revision comes from the file names the macros give
+   (`record name.REVISION.ext`, in every CAD integration, uploaded over HTTP or, by the
+   SolidWorks and Inventor macros, registered in `storage/components/`): the same name replaces that revision's file and a new
+   name stands beside it. A file attached by hand to a CAD slot under the same name
+   replaces the earlier one, whatever revision that one belonged to.
+3. **History covers items only.** Creating an item, status changes, revision comments,
+   attachments, owner lock/release and changes of name, properties and tags
+   (`item_change_history`, migration 077) all record who did it, visible in the "History";
+   BOM edits, structure moves and project or client changes do not. A property or name
+   change is recorded only when the value really changes (compared as `jsonb`, so `1.50`
+   equals `1.5`), so the mass and material a CAD macro sends on every save add nothing.
 4. **In Docker, "Change location" for file storage (Settings -> File storage) does not
    survive an image rebuild** — this operation writes the new path into
-   `appsettings.json` inside the `api` container (outside the `pdm-data` volume), so
+   `appsettings.Local.json` inside the `api` container's application folder (outside the
+   `pdm-data` volume), so
    after `docker compose up --build` it reverts to the value from the `StorageRoot`
    environment variable set in the `Dockerfile`. Changing the location itself works
    correctly during the container's lifetime — the issue is only the persistence of this
    setting across rebuilds.
-
-## Next steps (suggested order)
-
-1. Upload validation (type/size) for items and attachments.
-2. Recording the author of property/name/tag changes (point 3 above).

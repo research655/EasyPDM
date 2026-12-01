@@ -2,7 +2,14 @@ import { type ReactElement, useEffect, useRef, useState } from "react"
 import { Upload } from "lucide-react"
 
 import { api, ApiError } from "@/api/client"
-import { itemDisplayLabel, type Item, type ItemType, type Project } from "@/api/types"
+import {
+  itemDisplayLabel,
+  type Item,
+  type ItemNameSuggestion,
+  type ItemType,
+  type ProcessRef,
+  type Project,
+} from "@/api/types"
 import { Button } from "@/components/ui/button"
 import {
   Combobox,
@@ -39,7 +46,11 @@ import {
   PropField,
 } from "@/features/items/property-fields"
 import { ASSEMBLY_KIND_FIELDS, PART_KIND_FIELDS } from "@/features/items/part-property-form"
+import { ProcessSelect } from "@/features/processes/process-select"
+import { DocumentationLanguageProvider } from "@/features/project-languages/documentation-language"
+import { useProjectLanguages } from "@/features/project-languages/use-project-languages"
 import type { TranslationKey } from "@/i18n/translations"
+import { SuggestInput } from "@/components/ui/suggest-input"
 import { useLanguage } from "@/i18n/use-language"
 
 type Mode = ItemType | "existing"
@@ -83,6 +94,7 @@ function AddNodeDialog({
   lockMode,
   initialOpen,
   initialName,
+  cadFileName,
   initialMode,
   initialProperties,
   materialLocked,
@@ -106,6 +118,10 @@ function AddNodeDialog({
   // montuje tę instancję dopiero po kliknięciu "Nowy element", z ukrytym triggerem.
   initialOpen?: boolean
   initialName?: string
+  // Nazwa lokalnego pliku CAD, którego dotyczy bilet -- do podpowiedzi "którego pliku dotyczy ten
+  // formularz". Zwykle ta sama co initialName; przy "Duplikuj" initialName to nazwa źródła, a
+  // podpowiedź nadal ma pokazywać plik z CAD.
+  cadFileName?: string
   // Wstępnie wybrany tryb (Część/Złożenie) — używane przez "Duplikuj" w PendingTicketBanner,
   // żeby od razu otworzyć się na tym samym typie co skopiowany element (nadal można zmienić
   // ręcznie, w odróżnieniu od lockMode, który chowa przyciski trybu całkowicie).
@@ -123,7 +139,7 @@ function AddNodeDialog({
   // Rozmiar dokumentu CAD w bajtach (z biletu makra) -- tylko po to, żeby ostrzec przy opcji
   // eksportu STEP, że dla dużego modelu potrwa to długo. Zob. STEP_SLOW_EXPORT_BYTES.
   documentSize?: number
-  // Bilet z makra CAD (zob. EasyPDM.FreeCad/EasyPDMUpload.FCMacro) — doklejany do POST
+  // Bilet z makra CAD (zob. EasyPDM-FreeCAD/freecad/EasyPDM/upload.py) — doklejany do POST
   // /nodes, żeby makro mogło się dowiedzieć (GET /create-tickets/{ticket}), że element
   // powstał. Podawany JAWNIE przez wywołującego (PendingTicketBanner), nie czytany z
   // żadnego globalnego stanu — zwykłe, ręczne użycia tego dialogu (bez tego propa) nigdy
@@ -168,7 +184,11 @@ function AddNodeDialog({
 
   // Projekt/rodzic — albo z góry ustalone (zwykłe użycie), albo wybierane W TYM OKNIE
   // (zob. needsProjectPicker wyżej).
-  const [projects, setProjects] = useState<Project[]>([])
+  // Jedno pobranie listy projektów na otwarcie okna: z niej bierze się i lista do wyboru
+  // projektu (bez zamkniętych), i główny język projektu docelowego. Wcześniej okno pytało
+  // serwer o tę samą listę dwa razy.
+  const [allProjects, setAllProjects] = useState<Project[]>([])
+  const projects = allProjects.filter((p) => !p.closed)
   const [selectedProjectId, setSelectedProjectId] = useState("")
   const projectId = fixedProjectId ?? selectedProjectId
   const [parentCandidates, setParentCandidates] = useState<Item[]>([])
@@ -180,12 +200,27 @@ function AddNodeDialog({
       : (parentCandidates.find((i) => i.id === selectedParentId)?.itemType ?? null)
 
   useEffect(() => {
-    // Zamknięty projekt nie ma się tu pojawić -- nie ma sensu dorzucać nowych elementów do
-    // projektu, który jest odłożony na bok.
-    if (needsProjectPicker && open) {
-      api.getProjects().then((list) => setProjects(list.filter((p) => !p.closed)))
+    // Zamknięty projekt nie trafia do listy wyboru (filtr wyżej) -- nie ma sensu dorzucać
+    // nowych elementów do projektu, który jest odłożony na bok.
+    if (!open) return
+    let cancelled = false
+    api
+      .getProjects()
+      .then((list) => {
+        if (!cancelled) setAllProjects(list)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
     }
-  }, [needsProjectPicker, open])
+  }, [open])
+
+  // Główny język projektu, do którego trafi element — w nim pokazują się obróbki do wyboru.
+  // Bez projektu (albo zanim się wczyta) obowiązuje domyślny język dokumentacji.
+  const mainLanguageId = projectId ? allProjects.find((p) => p.id === projectId)?.mainLanguageId : undefined
+  const { languages: documentationLanguages } = useProjectLanguages()
+  const titleLanguage =
+    documentationLanguages.find((l) => l.id === mainLanguageId) ?? documentationLanguages.find((l) => l.isDefault)
 
   useEffect(() => {
     if (!needsProjectPicker || !projectId) {
@@ -193,10 +228,15 @@ function AddNodeDialog({
       return
     }
     let cancelled = false
-    api.getItems({ projectId }).then((items) => {
-      if (cancelled) return
-      setParentCandidates(items.filter((i) => i.itemType === "folder" || i.itemType === "assembly"))
-    })
+    api
+      .getItems({ projectId })
+      .then((items) => {
+        if (cancelled) return
+        setParentCandidates(items.filter((i) => i.itemType === "folder" || i.itemType === "assembly"))
+      })
+      .catch(() => {
+        if (!cancelled) setParentCandidates([])
+      })
     return () => {
       cancelled = true
     }
@@ -239,6 +279,42 @@ function AddNodeDialog({
 
   // Folder / Część
   const [name, setName] = useState(initialName ?? "")
+  const hintFileName = cadFileName ?? initialName
+
+  // Podpowiedzi nazw Części/Złożeń w języku projektu. Wybór podpowiedzi (nazwa dokładnie równa
+  // jednej z nich) dołącza do nowego elementu jej tłumaczenia — properties.nameTexts.
+  const [nameSuggestions, setNameSuggestions] = useState<ItemNameSuggestion[]>([])
+  const suggestionType = mode === "part" || mode === "assembly" ? mode : null
+  // Serwer szuka po wpisanym tekście (od dwóch znaków), z krótkim opóźnieniem, żeby nie pytać
+  // po każdej literze; odpowiedź na starsze zapytanie jest pomijana.
+  const nameQuery = name.trim()
+  const titleLanguageId = titleLanguage?.id
+  useEffect(() => {
+    if (!open || !suggestionType || titleLanguageId === undefined || nameQuery.length < 2) {
+      setNameSuggestions([])
+      return
+    }
+    let cancelled = false
+    const timer = window.setTimeout(() => {
+      api
+        .getItemNames(titleLanguageId, suggestionType, nameQuery)
+        .then((list) => {
+          if (!cancelled) setNameSuggestions(list)
+        })
+        .catch(() => {})
+    }, 200)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [open, suggestionType, titleLanguageId, nameQuery])
+  const matchedName = nameSuggestions.find((s) => s.name === name.trim() && s.texts.length > 0) ?? null
+  const inheritedTranslations = matchedName
+    ? matchedName.texts.flatMap((x) => {
+        const lang = documentationLanguages.find((l) => l.id === x.languageId)
+        return lang ? [`${lang.code} ${x.name}`] : []
+      })
+    : []
   const [mass, setMass] = useState(seedMass)
   const [rodzaj, setRodzaj] = useState(seedRodzaj)
   // Materiał/Producent/Numery zamówieniowe/Norma — pola zależne od rodzaju, te same co w
@@ -252,7 +328,11 @@ function AddNodeDialog({
   // rodzaju czyszczone z lokalnego stanu, inaczej zostałyby zebrane przy submit mimo że
   // ich pola już się nie pokazują (extraProps przeżywa przełączenie rodzaju, bo to jeden
   // wspólny Record dla wszystkich rodzajów na raz — zob. PART_KIND_FIELDS/ASSEMBLY_KIND_FIELDS).
+  // Obróbki — lista, więc trzymana osobno od tekstowych extraProps. Mają je tylko elementy
+  // wykonywane; zmiana rodzaju na inny czyści wybór, tak jak w panelu elementu.
+  const [processes, setProcesses] = useState<ProcessRef[]>([])
   function changeRodzaj(next: string) {
+    if (next !== "Wykonywana" && next !== "Wykonywane") setProcesses([])
     const staleFields = (mode === "assembly" ? ASSEMBLY_KIND_FIELDS : PART_KIND_FIELDS)[rodzaj] ?? []
     if (staleFields.length > 0) {
       setExtraProps((prev) => {
@@ -286,7 +366,10 @@ function AddNodeDialog({
   // projektu, bo Część/Złożenie mogą być współdzielone jako komponent w wielu projektach.
   useEffect(() => {
     if (!open) return
-    api.getItems({}).then(setAllItems)
+    api
+      .getItems({})
+      .then(setAllItems)
+      .catch(() => setAllItems([]))
   }, [open])
 
   const partsAndAssemblies = allItems.filter(
@@ -326,6 +409,7 @@ function AddNodeDialog({
     setExportStep(true)
     setFile(null)
     setPropsText("")
+    setProcesses([])
     setChildId("")
     setQuantity("1")
     setError("")
@@ -379,10 +463,15 @@ function AddNodeDialog({
       for (const [key, value] of Object.entries(extraProps)) {
         if (value.trim()) properties[key] = value.trim()
       }
+      if (rodzaj === "Wykonywana" && processes.length > 0) properties.processes = processes
+    }
+    if ((itemType === "part" || itemType === "assembly") && matchedName) {
+      properties.nameTexts = matchedName.texts
     }
     if (itemType === "assembly") {
       properties.rodzaj = rodzaj
       if (mass.trim()) properties.mass = mass.trim()
+      if (rodzaj === "Wykonywane" && processes.length > 0) properties.processes = processes
       if (rodzaj === "Zakupowe") {
         for (const key of ["manufacturer", "productType", "productSubtype"]) {
           if (extraProps[key]?.trim()) properties[key] = extraProps[key].trim()
@@ -525,15 +614,27 @@ function AddNodeDialog({
       <DialogTrigger render={trigger} />
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>{lockMode === "file" ? t("item.uploadFile") : t("addNode.title")}</DialogTitle>
+          <DialogTitle>
+            {lockMode === "file" ? (
+              t("item.uploadFile")
+            ) : (
+              <>
+                {t("addNode.title")}
+                {/* Język, w którym wpisuje się dane nowego elementu — główny język projektu. */}
+                {titleLanguage && (
+                  <span className="font-normal text-muted-foreground"> ({titleLanguage.name})</span>
+                )}
+              </>
+            )}
+          </DialogTitle>
         </DialogHeader>
 
         {/* Widoczne tylko gdy ten dialog obsługuje bilet z makra CAD (ticket podany) --
             makro może przetwarzać CAŁE drzewo złożenia, jeden nowy komponent na bilet, więc
             bez tego przypomnienia łatwo stracić orientację, KTÓREGO lokalnego pliku dotyczy
             akurat wypełniany formularz (zgłoszone jako mylące przy wyborze rodzaju elementu). */}
-        {ticket && initialName && (
-          <Hint>{t("addNode.currentFileHint", { name: initialName })}</Hint>
+        {ticket && hintFileName && (
+          <Hint>{t("addNode.currentFileHint", { name: hintFileName })}</Hint>
         )}
         {assemblyComponent && <Hint>{t("addNode.assemblyComponentHint")}</Hint>}
 
@@ -678,7 +779,16 @@ function AddNodeDialog({
               </Button>
             </div>
             <Label htmlFor="node-name">{t("common.name")}</Label>
-            <Input id="node-name" value={name} onChange={(e) => setName(e.target.value)} />
+            <SuggestInput
+              id="node-name"
+              value={name}
+              onChange={setName}
+              suggestions={nameSuggestions.map((s) => s.name)}
+              nearDuplicateHint={false}
+            />
+            {inheritedTranslations.length > 0 && (
+              <Hint>{t("addNode.inheritsTranslations", { list: inheritedTranslations.join(", ") })}</Hint>
+            )}
 
             {(rodzaj === "Wykonywana" || rodzaj === "Normalia") && (
               <MaterialField
@@ -687,6 +797,14 @@ function AddNodeDialog({
                 disabled={false}
                 locked={materialLocked}
               />
+            )}
+            {rodzaj === "Wykonywana" && (
+              <>
+                <Label>{t("part.processes")}</Label>
+                <DocumentationLanguageProvider languageId={mainLanguageId}>
+                  <ProcessSelect target="part" value={processes} onChange={setProcesses} />
+                </DocumentationLanguageProvider>
+              </>
             )}
             {rodzaj === "Zakupowa" && (
               <>
@@ -816,8 +934,25 @@ function AddNodeDialog({
             )}
 
             <Label htmlFor="node-name">{t("common.name")}</Label>
-            <Input id="node-name" value={name} onChange={(e) => setName(e.target.value)} />
+            <SuggestInput
+              id="node-name"
+              value={name}
+              onChange={setName}
+              suggestions={nameSuggestions.map((s) => s.name)}
+              nearDuplicateHint={false}
+            />
+            {inheritedTranslations.length > 0 && (
+              <Hint>{t("addNode.inheritsTranslations", { list: inheritedTranslations.join(", ") })}</Hint>
+            )}
 
+            {mode === "assembly" && rodzaj === "Wykonywane" && (
+              <>
+                <Label>{t("part.processes")}</Label>
+                <DocumentationLanguageProvider languageId={mainLanguageId}>
+                  <ProcessSelect target="assembly" value={processes} onChange={setProcesses} />
+                </DocumentationLanguageProvider>
+              </>
+            )}
             {mode === "assembly" && rodzaj === "Zakupowe" && (
               <>
                 <ManufacturerField

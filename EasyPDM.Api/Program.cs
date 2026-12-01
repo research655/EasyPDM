@@ -25,7 +25,9 @@ builder.Services.Configure<FormOptions>(options => options.MultipartBodyLengthLi
 var app = builder.Build();
 
 string connectionString = app.Configuration["ConnectionString"]
-    ?? throw new InvalidOperationException("Brak ConnectionString w appsettings.json");
+    ?? throw new InvalidOperationException("ConnectionString is missing from appsettings.json");
+// Dozwolone typy i limity przesyłanych plików (Ustawienia -> Magazyn plików, zob. UploadPolicy).
+var uploadPolicy = new UploadPolicy(connectionString);
 
 // Katalog, w którym API fizycznie trzyma wgrane pliki (ręczne dodawanie elementów).
 // Ścieżka względna liczona jest od katalogu aplikacji, żeby działało niezależnie od tego,
@@ -70,9 +72,68 @@ await MigrationRunner.ApplyPendingMigrationsAsync(connectionString, app.Logger);
 await EnsureDefaultAdminAsync(connectionString);
 await EnsureSampleProjectAsync(connectionString, app.Logger);
 
+// Nagłówki bezpieczeństwa dla każdej odpowiedzi: przeglądarka nie zgaduje typu treści (plik
+// wgrany jako .pdf, a będący HTML-em, nie wykona się jako strona), strony nie da się osadzić w
+// cudzej ramce (clickjacking), a adres z parametrami nie wycieka w nagłówku Referer do
+// zewnętrznych linków. Własne ramki (podgląd PDF) dalej działają — SAMEORIGIN.
+app.Use(async (context, next) =>
+{
+    var headers = context.Response.Headers;
+    headers["X-Content-Type-Options"] = "nosniff";
+    headers["X-Frame-Options"] = "SAMEORIGIN";
+    headers["Referrer-Policy"] = "same-origin";
+    await next();
+});
+
+// Limit rozmiaru całego ciała żądania (zob. UploadPolicy): największy limit z listy dozwolonych
+// typów. Zadeklarowany Content-Length ponad limit jest odrzucany przed odczytem; ciało chunked
+// zatrzymuje Kestrel po przekroczeniu limitu, a jego błąd zamieniamy na tę samą 413. Reguły czyta
+// się przy każdym żądaniu (z pamięci), bo administrator zmienia je w ustawieniach bez restartu.
+app.Use(async (context, next) =>
+{
+    if (!context.Request.Path.StartsWithSegments("/api") || UploadPolicy.IsExempt(context.Request.Path)
+        || HttpMethods.IsGet(context.Request.Method) || uploadPolicy.MaxRequestBodyBytes is not long maxRequestBody)
+    {
+        await next();
+        return;
+    }
+
+    if (context.Request.ContentLength > maxRequestBody)
+    {
+        await uploadPolicy.RequestTooLarge().ExecuteAsync(context);
+        return;
+    }
+
+    var sizeFeature = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
+    if (sizeFeature is { IsReadOnly: false })
+        sizeFeature.MaxRequestBodySize = maxRequestBody;
+
+    try
+    {
+        await next();
+    }
+    catch (BadHttpRequestException ex) when (ex.StatusCode == StatusCodes.Status413PayloadTooLarge && !context.Response.HasStarted)
+    {
+        await uploadPolicy.RequestTooLarge().ExecuteAsync(context);
+    }
+});
+
 // Serwuje wwwroot/index.html pod adresem "/" oraz zbudowany frontend.
+//
+// index.html names the bundle (assets/index-<hash>.js), so it must be revalidated on every load:
+// without a Cache-Control header browsers cache it heuristically, for a tenth of its age since
+// Last-Modified -- after an update that served the previous release's page, and its old bundle,
+// for hours (seen as /?item= links landing on the welcome screen after the server was updated).
+// "no-cache" still lets the browser keep it and get a 304 through the ETag. The hashed files
+// under /assets never change under the same name, so they may be kept for good.
 app.UseDefaultFiles();
-app.UseStaticFiles();
+app.UseStaticFiles(new StaticFileOptions
+{
+    OnPrepareResponse = ctx =>
+        ctx.Context.Response.Headers.CacheControl = ctx.Context.Request.Path.StartsWithSegments("/assets")
+            ? "public, max-age=31536000, immutable"
+            : "no-cache",
+});
 
 // Każda ścieżka /api/* (poza logowaniem i mostem token->ciasteczko dla przeglądarki
 // otwieranej przez makra CAD) wymaga poprawnej sesji — reszta endpointów nie musi tego
@@ -83,17 +144,33 @@ app.Use(async (context, next) =>
 {
     if (context.Request.Path.StartsWithSegments("/api") &&
         !context.Request.Path.StartsWithSegments("/api/auth/login") &&
-        !context.Request.Path.StartsWithSegments("/api/auth/browser-login"))
+        !context.Request.Path.StartsWithSegments("/api/auth/macro-login") &&
+        !context.Request.Path.StartsWithSegments("/api/auth/browser-login") &&
+        !DeviceLoginEndpoints.IsAnonymous(context.Request.Path))
     {
         var user = await AuthEndpoints.GetCurrentUser(context, connectionString);
         if (user is null)
         {
             context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-            await context.Response.WriteAsync("Nie zalogowano.");
+            await context.Response.WriteAsync("Not logged in.");
             return;
         }
 
         context.Items["CurrentUser"] = user;
+
+        // Katalogi tylko dla administratora (zob. CatalogPolicy) -- zapytanie o ustawienie idzie
+        // wyłącznie przy zapisie do katalogu przez zwykłego użytkownika, nie przy każdym żądaniu.
+        if (user.Role != "admin" && CatalogPolicy.IsCatalogWrite(context.Request))
+        {
+            await using var conn = new NpgsqlConnection(connectionString);
+            await conn.OpenAsync();
+            if (await CatalogPolicy.GetAdminOnlyAsync(conn))
+            {
+                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                await context.Response.WriteAsync("Only an administrator can change the catalogs.");
+                return;
+            }
+        }
     }
 
     await next();
@@ -106,10 +183,14 @@ var transferProgressStore = new TransferProgressStore();
 var cadRequestStore = new CadRequestStore();
 
 app.MapAuthEndpoints(connectionString, browserBridgeTicketStore);
+app.MapDeviceLoginEndpoints(connectionString);
 app.MapUserEndpoints(connectionString);
 app.MapProjectEndpoints(connectionString);
+app.MapProjectContactEndpoints(connectionString);
+app.MapProjectTeamEndpoints(connectionString);
+app.MapMyWorkEndpoints(connectionString);
 app.MapProjectAccessEndpoints(connectionString);
-app.MapItemEndpoints(connectionString, storage, createTicketStore, drawingTicketStore);
+app.MapItemEndpoints(connectionString, storage, createTicketStore, drawingTicketStore, uploadPolicy);
 app.MapTagEndpoints(connectionString);
 app.MapPropertyEndpoints(connectionString);
 app.MapStructureEndpoints(connectionString);
@@ -117,14 +198,23 @@ app.MapBomEndpoints(connectionString);
 app.MapDocumentationEndpoints(connectionString);
 app.MapHistoryEndpoints(connectionString);
 app.MapMaterialEndpoints(connectionString);
+app.MapProcessEndpoints(connectionString);
+app.MapProjectLanguageEndpoints(connectionString);
+app.MapItemNameEndpoints(connectionString);
+app.MapCompanyEndpoints(connectionString);
+app.MapTitleBlockEndpoints(connectionString);
+app.MapDocumentLabelEndpoints(connectionString);
+app.MapMacroTokenEndpoints(connectionString);
 app.MapManufacturerEndpoints(connectionString);
-app.MapClientEndpoints(connectionString, storage);
+app.MapClientEndpoints(connectionString, storage, uploadPolicy);
 app.MapSavedFilterEndpoints(connectionString);
-app.MapAttachmentEndpoints(connectionString, storage);
-app.MapClientVerificationEndpoints(connectionString, storage);
-app.MapProjectAttachmentEndpoints(connectionString, storage);
+app.MapAttachmentEndpoints(connectionString, storage, uploadPolicy);
+app.MapCadVersionEndpoints(connectionString);
+app.MapClientVerificationEndpoints(connectionString, storage, uploadPolicy);
+app.MapProjectAttachmentEndpoints(connectionString, storage, uploadPolicy);
 app.MapConfigEndpoints(storage);
 app.MapSettingsEndpoints(connectionString, storage, appSettingsPath);
+app.MapUploadRuleEndpoints(connectionString, uploadPolicy);
 app.MapLogEndpoints(logRoot);
 app.MapNotificationEndpoints(connectionString);
 app.MapTransferProgressEndpoints(transferProgressStore, connectionString);
@@ -163,8 +253,8 @@ static async Task EnsureDefaultAdminAsync(string connectionString)
     await insertCmd.ExecuteNonQueryAsync();
 
     Console.WriteLine(
-        "Utworzono domyślne konto administratora — login: admin, hasło: admin. " +
-        "Zmień hasło zaraz po pierwszym zalogowaniu.");
+        "Created the default administrator account — login: admin, password: admin. " +
+        "Change the password right after the first login.");
 }
 
 // Jeśli tabela projects jest pusta (świeża instalacja — po EnsureDefaultAdminAsync wyżej
@@ -350,7 +440,7 @@ static async Task EnsureSampleProjectAsync(string connectionString, ILogger logg
         // proces nie ma podłączonej konsoli, więc Console.WriteLine nigdzie by nie trafiło;
         // logger jest podpięty do FileLoggerProvider (Ustawienia -> Logi) niezależnie od trybu
         // uruchomienia.
-        logger.LogInformation("Utworzono przykładowy projekt startowy — usuń go przed rozpoczęciem prawdziwej pracy (Ustawienia -> Magazyn plików -> Danger zone).");
+        logger.LogInformation("Created a sample starter project — delete it before real work (Settings -> File storage -> Danger zone).");
     }
     catch (PostgresException ex) when (ex.SqlState == "23505")
     {

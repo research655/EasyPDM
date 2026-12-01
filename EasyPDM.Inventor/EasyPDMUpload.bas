@@ -6,9 +6,9 @@ Option Explicit
 '
 ' All comments/strings are in plain English (ASCII only) on purpose -- VBA's file import
 ' does not reliably handle UTF-8, confirmed in practice while building the SolidWorks
-' counterpart of this file (EasyPDM.SolidWorks/EasyPDMUpload.bas).
+' counterpart of this file (EasyPDM-SolidWorks-Addon/EasyPDMUpload.bas).
 '
-' This is the INVENTOR PORT of EasyPDM.SolidWorks/EasyPDMUpload.bas -- same architecture,
+' This is the INVENTOR PORT of EasyPDM-SolidWorks-Addon/EasyPDMUpload.bas -- same architecture,
 ' same Sub/Function names wherever Inventor's own API allows it (so the two files stay easy
 ' to compare side by side), only the actual CAD API calls differ. See
 ' EasyPDM.Inventor/README.md ("Differences from the SolidWorks macros") for the full list of
@@ -43,7 +43,7 @@ Option Explicit
 '     browser involved: Inventor already knows the target with certainty, a browser
 '     round-trip would add nothing.
 '   - Document NOT yet linked: opens the SAME web browser flow as
-'     EasyPDM.SolidWorks/EasyPDMUpload.bas and the FreeCAD/EasyPDMUpload.FCMacro (already
+'     EasyPDM-SolidWorks-Addon/EasyPDMUpload.bas and the FreeCAD upload.py (already
 '     logged in via a one-time login-bridge ticket, see "Logowanie"/"Login" below) on the
 '     "pending request from a CAD macro" popup -- "New item" / "Duplicate" / "Attach to
 '     existing" all decided THERE, not locally. The macro waits (WaitForTicket, polling
@@ -89,7 +89,7 @@ Option Explicit
 ' The API address (default http://localhost:5000/api) and session token are stored in the
 ' Windows registry via SaveSetting/GetSetting (branch "HKEY_CURRENT_USER\Software\VB and
 ' VBA Program Settings\EasyPDM\Connection") -- the SAME registry keys as
-' EasyPDM.SolidWorks/EasyPDMUpload.bas on purpose, so logging in from either macro family
+' EasyPDM-SolidWorks-Addon/EasyPDMUpload.bas on purpose, so logging in from either macro family
 ' (whichever CAD program happens to be installed) is enough for both; this is just a login/
 ' preferences store, nothing about it is SolidWorks- or Inventor-specific.
 ' ============================================================================
@@ -130,6 +130,8 @@ Private Const APP_SETTINGS_NAME As String = "EasyPDM"
 Private Const SETTINGS_SECTION As String = "Connection"
 Private Const DEFAULT_BASE_URL As String = "http://localhost:5000/api"
 Private Const SESSION_COOKIE_NAME As String = "pdm_session"
+' Shown in Settings -> Users next to the macro token this macro logs in with.
+Private Const MACRO_CLIENT_NAME As String = "Inventor Upload"
 
 ' Names of the document iProperties (custom/user-defined properties) used to store the PDM
 ' link -- see module header. Renamed once from EasyPDM_ItemId/EasyPDM_ItemNumber on a theory
@@ -199,7 +201,7 @@ Private Const ERR_API As Long = vbObjectError + 1002
 ' in this module (that global is only guaranteed inside the VBA project's own "host"
 ' context in some configurations) -- obtained explicitly at the start of main() via
 ' GetObject(, "Inventor.Application"), the standard, documented way to bind to an ALREADY
-' RUNNING Automation server instance. Mirrors EasyPDM.SolidWorks/EasyPDMUpload.bas's own
+' RUNNING Automation server instance. Mirrors EasyPDM-SolidWorks-Addon/EasyPDMUpload.bas's own
 ' "swApp" declaration and its documented reason (that file's "Variable not defined" lesson
 ' learned the hard way on a live SolidWorks install) -- same defensive choice made here
 ' up front instead of waiting to hit the same class of problem on a live Inventor install.
@@ -369,6 +371,10 @@ Private Function T_PL(ByVal key As String) As String
         Case "SessionExpiredPrompt": T_PL = "Sesja wygasla -- uruchom makro ponownie, aby sie zalogowac."
         Case "ErrorPrefix": T_PL = "Blad: "
         Case "LoggedOutMessage": T_PL = "Wylogowano z EasyPDM."
+        Case "BrowserLoginServer": T_PL = "Adres serwera EasyPDM:"
+        Case "BrowserLoginOldServer": T_PL = "Ten serwer EasyPDM jest starszy niz 0.9 -- zaloguj sie przy uruchomieniu makra Upload (login i haslo)."
+        Case "BrowserLoginWait": T_PL = "EasyPDM otworzyl sie w przegladarce. Sprawdz, czy pokazuje kod {code}, kliknij tam Zezwol, a potem OK tutaj."
+        Case "BrowserLoginDone": T_PL = "Zalogowano do EasyPDM jako {name}."
         Case "ServerErrorPrefix": T_PL = "Blad serwera ("
         Case "NoConnectionPrefix": T_PL = "Brak polaczenia z "
         Case "AttachmentRegistrationFailedPrefix": T_PL = "Rejestracja zalacznika nie powiodla sie: "
@@ -450,6 +456,10 @@ Private Function T_EN(ByVal key As String) As String
         Case "SessionExpiredPrompt": T_EN = "Session expired -- run the macro again to log in."
         Case "ErrorPrefix": T_EN = "Error: "
         Case "LoggedOutMessage": T_EN = "Logged out of EasyPDM."
+        Case "BrowserLoginServer": T_EN = "EasyPDM server address:"
+        Case "BrowserLoginOldServer": T_EN = "This EasyPDM server is older than 0.9 -- log in when running the Upload macro (login and password)."
+        Case "BrowserLoginWait": T_EN = "EasyPDM opened in the browser. Check that it shows the code {code}, click Allow there, then OK here."
+        Case "BrowserLoginDone": T_EN = "Logged in to EasyPDM as {name}."
         Case "ServerErrorPrefix": T_EN = "Server error ("
         Case "NoConnectionPrefix": T_EN = "No connection to "
         Case "AttachmentRegistrationFailedPrefix": T_EN = "Attachment registration failed: "
@@ -531,6 +541,10 @@ Private Function T_DE(ByVal key As String) As String
         Case "SessionExpiredPrompt": T_DE = "Sitzung abgelaufen -- fuehren Sie das Makro erneut aus, um sich anzumelden."
         Case "ErrorPrefix": T_DE = "Fehler: "
         Case "LoggedOutMessage": T_DE = "Von EasyPDM abgemeldet."
+        Case "BrowserLoginServer": T_DE = "Adresse des EasyPDM-Servers:"
+        Case "BrowserLoginOldServer": T_DE = "Dieser EasyPDM-Server ist aelter als 0.9 -- melden Sie sich beim Start des Upload-Makros an (Benutzer und Passwort)."
+        Case "BrowserLoginWait": T_DE = "EasyPDM wurde im Browser geoeffnet. Pruefen Sie, ob der Code {code} angezeigt wird, klicken Sie dort Erlauben und dann hier OK."
+        Case "BrowserLoginDone": T_DE = "Bei EasyPDM angemeldet als {name}."
         Case "ServerErrorPrefix": T_DE = "Serverfehler ("
         Case "NoConnectionPrefix": T_DE = "Keine Verbindung zu "
         Case "AttachmentRegistrationFailedPrefix": T_DE = "Registrierung des Anhangs fehlgeschlagen: "
@@ -547,7 +561,7 @@ End Function
 ' failed), since there is no console here like in FreeCAD/the browser. A plain text file in
 ' %TEMP%, appended to (not overwritten) on every run -- open it with Notepad. The path is
 ' also shown in the summary dialog at the end of "main". Named distinctly from
-' EasyPDM.SolidWorks/EasyPDMUpload.bas's own log file, in case a user somehow has both
+' EasyPDM-SolidWorks-Addon/EasyPDMUpload.bas's own log file, in case a user somehow has both
 ' installed on the same machine.
 ' ============================================================================
 
@@ -854,8 +868,17 @@ End Function
 ' request (we don't rely on automatic cookie handling by the COM component).
 ' ============================================================================
 
+' ServerXMLHTTP (WinHTTP), not XMLHTTP (WinINet): WinINet keeps a cookie jar shared with
+' Internet Explorer and adds its cookies to every request. The password login
+' (/auth/macro-login) answers with a pdm_session cookie, which WinINet kept and sent beside
+' the token this macro sets by hand -- so after a browser sign-in (token in the body only)
+' the server got the old, revoked token as well and answered 401 (seen with the SolidWorks
+' macros, which share this code). WinHTTP has no shared jar and no cache.
+' Timeouts (ms): resolve, connect, send, receive -- longer than WinHTTP's 30 s defaults, for
+' big files on a slow link.
 Private Function NewHttpRequest() As Object
-    Set NewHttpRequest = CreateObject("MSXML2.XMLHTTP.6.0")
+    Set NewHttpRequest = CreateObject("MSXML2.ServerXMLHTTP.6.0")
+    NewHttpRequest.setTimeouts 0, 60000, 600000, 600000
 End Function
 
 ' Used ONLY by ApiUploadFile (binary/multipart body) -- see the comment there for why plain
@@ -982,7 +1005,7 @@ End Function
 
 ' Reads the whole file as a byte array -- used for the plain HTTP upload (when the PDM
 ' storage is not visible in this machine's file system). Deliberately the plain legacy
-' Open/Get/Close statements, NOT ADODB.Stream -- see EasyPDM.SolidWorks/EasyPDMUpload.bas's
+' Open/Get/Close statements, NOT ADODB.Stream -- see EasyPDM-SolidWorks-Addon/EasyPDMUpload.bas's
 ' own comment on this exact function: an ADODB.Stream rewrite there, tried as a preemptive
 ' fix for a Unicode-path concern, turned out to be unnecessary for READING and caused two
 ' different new failures instead ("Cannot open file", then "Permission denied") -- reverted.
@@ -1640,17 +1663,28 @@ End Function
 Function ApiLogin(ByVal username As String, ByVal password As String) As Object
     Dim http As Object
     Set http = NewHttpRequest()
-    http.Open "POST", GetBaseUrl() & "/auth/login", False
+    ' Macro login (POST /api/auth/macro-login) issues a separate macro token -- listed and
+    ' revocable in Settings -> Users -- instead of a browser session. The response has the same
+    ' shape as /auth/login (token in sessionToken), so the rest is unchanged. A server older
+    ' than 0.8 does not know this path (404): fall back to the browser login, as before.
+    http.Open "POST", GetBaseUrl() & "/auth/macro-login", False
     http.setRequestHeader "Content-Type", "application/json"
 
     Dim bodyJson As String
-    bodyJson = "{""username"":" & JsonStr(username) & ",""password"":" & JsonStr(password) & "}"
+    bodyJson = "{""username"":" & JsonStr(username) & ",""password"":" & JsonStr(password) & _
+        ",""client"":" & JsonStr(MACRO_CLIENT_NAME) & "}"
 
     On Error GoTo NetErr
     http.send bodyJson
+    If http.Status = 404 Then
+        Set http = NewHttpRequest()
+        http.Open "POST", GetBaseUrl() & "/auth/login", False
+        http.setRequestHeader "Content-Type", "application/json"
+        http.send bodyJson
+    End If
     On Error GoTo 0
 
-    LogLine "POST /auth/login -> " & http.Status & " (user: " & username & ")"
+    LogLine "POST /auth/macro-login -> " & http.Status & " (user: " & username & ")"
     If http.Status = 401 Or http.Status < 200 Or http.Status >= 300 Then
         LogLine "Login failed: " & http.responseText
         Err.Raise ERR_API, "EasyPDM", T("LoginFailedPrefix") & http.responseText
@@ -1682,7 +1716,7 @@ Function ApiLogin(ByVal username As String, ByVal password As String) As Object
     Set ApiLogin = user
     Exit Function
 NetErr:
-    LogLine "POST /auth/login -> NO CONNECTION: " & Err.Description
+    LogLine "POST /auth/macro-login -> NO CONNECTION: " & Err.Description
     Err.Raise ERR_API, "EasyPDM", T("NoConnectionPrefix") & GetBaseUrl() & ": " & Err.Description
 End Function
 
@@ -1872,7 +1906,7 @@ End Function
 ' Inventor document-type detection.
 '
 ' Deliberately NOT a hardcoded DocumentTypeEnum integer (the pattern
-' EasyPDM.SolidWorks/EasyPDMUpload.bas uses for swDocumentTypes_e, declared explicitly
+' EasyPDM-SolidWorks-Addon/EasyPDMUpload.bas uses for swDocumentTypes_e, declared explicitly
 ' because late binding + Option Explicit cannot resolve the bare enum constant names without
 ' a type library reference) -- this file has no live Inventor install to confirm the exact
 ' enum values against, and guessing a wrong integer here would misclassify documents
@@ -2865,6 +2899,13 @@ End Sub
 ' style as UploadStepAttachment: a failed PDF export must not look like the whole upload
 ' failed.
 Sub UploadPdfAttachment(ByVal oDoc As Object, ByVal itemId As String, ByVal itemNumber As Long, ByVal name As String, ByVal revision As Long)
+    ' The item's "pdf" slot is its DRAWING. A part or assembly exported to PDF is only a
+    ' picture of the 3D view and replaced the real drawing PDF (reported from practice with
+    ' the SolidWorks macro), so a PDF is exported only from a drawing document.
+    If DocKind(oDoc) <> "drawing" Then
+        LogLine "PDF skipped for item " & itemId & ": a PDF is exported only from a drawing."
+        Exit Sub
+    End If
     On Error Resume Next
 
     Dim tempPath As String
@@ -3036,7 +3077,7 @@ End Function
 ' ComponentOccurrence.Suppressed (used below to skip suppressed components) and whether
 ' .Definition.Document reliably raises/returns Nothing for a component whose document isn't
 ' resolvable for some other reason (a broken reference, a missing file) -- confirm on first
-' real run. NOTE: unlike EasyPDM.SolidWorks/EasyPDMUpload.bas, there is deliberately NO
+' real run. NOTE: unlike EasyPDM-SolidWorks-Addon/EasyPDMUpload.bas, there is deliberately NO
 ' "resolve lightweight components" step here -- Inventor does not have the same per-assembly
 ' "Lightweight" component concept SolidWorks does (its closest equivalents, Level of Detail
 ' representations and Express mode, work differently and are not walked/forced here); if a
@@ -3425,7 +3466,9 @@ Function ProcessAssemblyTree(ByVal topDoc As Object, ByRef edgesForTop As Collec
     updateExisting = (sendNewComponents And anyUpdatable)
     If updateExisting Then
         updateStep = (MsgBoxFront(T("UpdateExistingStepPrompt"), vbYesNo + vbQuestion + vbDefaultButton1, T("AppTitle")) = vbYes)
-        updatePdf = (MsgBoxFront(T("UpdateExistingPdfPrompt"), vbYesNo + vbQuestion + vbDefaultButton2, T("AppTitle")) = vbYes)
+        ' No PDF question: components are parts/assemblies, and their PDF slot holds the
+        ' drawing (see UploadPdfAttachment).
+        updatePdf = False
         If topUpdatable Then
             gTopPresetItemId = topLinkedId
             gTopPresetStep = updateStep
@@ -4364,12 +4407,10 @@ Function UploadPartOrAssemblyDoc(ByVal oDoc As Object, ByVal filePath As String,
             Else
                 nativeExportStep = (MsgBoxFront(T("ExportStepPrompt"), vbYesNo + vbQuestion + vbDefaultButton1, T("AppTitle")) = vbYes)
             End If
+            ' No PDF question for a part or assembly: the PDF slot holds the drawing, which
+            ' is uploaded from the drawing document itself (see UploadPdfAttachment).
             Dim nativeExportPdf As Boolean
-            If usePreset Then
-                nativeExportPdf = gTopPresetPdf
-            Else
-                nativeExportPdf = (MsgBoxFront(T("ExportPdfPrompt"), vbYesNo + vbQuestion + vbDefaultButton2, T("AppTitle")) = vbYes)
-            End If
+            nativeExportPdf = False
 
             If nativeExportStep Then UploadStepAttachment oDoc, linkedItemId, JsonGetLong(resultInfo, "itemNumber", 0), JsonGetString(resultInfo, "name", ""), JsonGetLong(resultInfo, "revision", 1)
             If nativeExportPdf Then UploadPdfAttachment oDoc, linkedItemId, JsonGetLong(resultInfo, "itemNumber", 0), JsonGetString(resultInfo, "name", ""), JsonGetLong(resultInfo, "revision", 1)
@@ -4540,6 +4581,78 @@ End Function
 
 ' Separate Sub -- can be bound to your own toolbar button/shortcut to log out of EasyPDM
 ' without running the whole upload flow (the next run of "main" will ask to log in again).
+' Log in by approving it in the browser (EasyPDM servers from 0.9, DeviceLoginEndpoints on the
+' server): the macro never sees the password (as in the SolidWorks macro) and gets its own macro token, listed and revocable
+' under Settings > Users. Run it from Tools > Macros (EasyPDMUpload.LoginInBrowser) or a ribbon
+' button bound to it. A VBA macro cannot wait in the background while a message is
+' open, so it asks to click OK once the sign-in is allowed, then checks for a few seconds.
+Sub LoginInBrowser()
+    Dim server As String
+    server = InputBox(T("BrowserLoginServer"), T("AppTitle"), GetBaseUrl())
+    If Trim(server) = "" Then Exit Sub
+    server = Trim(server)
+    If Right(server, 1) = "/" Then server = Left(server, Len(server) - 1)
+    If InStr(server, "://") = 0 Then server = "http://" & server
+    If LCase(Right(server, 4)) <> "/api" Then server = server & "/api"
+
+    Dim http As Object
+    On Error GoTo NetErr
+    Set http = NewHttpRequest()
+    http.Open "POST", server & "/auth/device/start", False
+    http.setRequestHeader "Content-Type", "application/json"
+    http.send "{""client"":" & JsonStr("EasyPDM for Inventor") & "}"
+    On Error GoTo 0
+    LogLine "POST /auth/device/start -> " & http.Status
+    ' A server before 0.9 has no such route: 404, or 401 where its login check answers
+    ' before routing. From 0.9 the route needs no login, so 401 means an old server too.
+    If http.Status = 404 Or http.Status = 401 Then
+        MsgBoxFront T("BrowserLoginOldServer"), vbExclamation, T("AppTitle")
+        Exit Sub
+    End If
+    If http.Status <> 200 Then
+        MsgBoxFront T("LoginFailedPrefix") & http.responseText, vbExclamation, T("AppTitle")
+        Exit Sub
+    End If
+
+    Dim start As Object, deviceCode As String, userCode As String
+    Set start = JsonParse(http.responseText)
+    deviceCode = JsonGetString(start, "deviceCode", "")
+    userCode = JsonGetString(start, "userCode", "")
+    OpenUrlInBrowser Left(server, Len(server) - 4) & JsonGetString(start, "verificationPath", "")
+
+    Dim httpStatus As Long, i As Long
+    Do
+        If MsgBoxFront(Replace(T("BrowserLoginWait"), "{code}", userCode), vbOKCancel + vbInformation, T("AppTitle")) <> vbOK Then Exit Sub
+        For i = 1 To 10
+            On Error GoTo NetErr
+            Set http = NewHttpRequest()
+            http.Open "POST", server & "/auth/device/token", False
+            http.setRequestHeader "Content-Type", "application/json"
+            http.send "{""deviceCode"":" & JsonStr(deviceCode) & "}"
+            On Error GoTo 0
+            httpStatus = http.Status
+            If httpStatus <> 202 Then Exit For
+            Sleep 1000
+        Next i
+    Loop While httpStatus = 202
+    LogLine "POST /auth/device/token -> " & httpStatus
+
+    If httpStatus <> 200 Then
+        MsgBoxFront T("LoginFailedPrefix") & http.responseText, vbExclamation, T("AppTitle")
+        Exit Sub
+    End If
+    Dim user As Object, displayName As String
+    Set user = JsonParse(http.responseText)
+    displayName = JsonGetString(user, "displayName", JsonGetString(user, "username", ""))
+    SetBaseUrl server
+    SetSessionToken JsonGetString(user, "sessionToken", "")
+    SetSavedDisplayName displayName
+    MsgBoxFront Replace(T("BrowserLoginDone"), "{name}", displayName), vbInformation, T("AppTitle")
+    Exit Sub
+NetErr:
+    MsgBoxFront T("NoConnectionPrefix") & server & ": " & Err.Description, vbExclamation, T("AppTitle")
+End Sub
+
 Sub Logout()
     ApiLogout
     MsgBoxFront T("LoggedOutMessage"), vbInformation, T("AppTitle")

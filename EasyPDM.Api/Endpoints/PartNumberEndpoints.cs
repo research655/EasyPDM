@@ -4,7 +4,7 @@ using Npgsql;
 // sparkCAD part numbers (docs/SPEC.md V1; docs/DECISIONS.md V-004, V-005, V-012). The Fusion add-in
 // reserves numbers here before the drawing exists; an item later takes one of them. The rules that
 // must hold for every caller (issued only once, taken only once) are enforced by the database in
-// db/migrations/060_part_numbers.sql; this file only hands numbers out and reads them back.
+// db/migrations/087_part_numbers.sql; this file only hands numbers out and reads them back.
 static class PartNumbers
 {
     public static readonly string[] Kinds = ["PRT", "SUB", "ASY", "CBL", "WIR"];
@@ -19,7 +19,7 @@ static class PartNumbers
     public static string Format(string kind, int number) => $"{kind}-{number:D4}";
 
     // Maps the database's refusal of a part number on an item to an HTTP answer, or null when the
-    // exception is about something else. Constraint names come from migration 060.
+    // exception is about something else. Constraint names come from migration 087.
     public static IResult? RefusalFor(PostgresException ex, string partNumber) => ex.ConstraintName switch
     {
         "items_part_number_used" or "items_part_number_unique" =>

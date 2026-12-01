@@ -4,6 +4,18 @@ using Npgsql;
 // RELACJE MIĘDZY ELEMENTAMI (BOM/złożenia — struktura projektu)
 static class StructureEndpoints
 {
+    // Klucz blokady (pg_advisory_xact_lock) na czas dopinania elementu w strukturze — dowolna
+    // stała, unikalna w obrębie aplikacji (MigrationRunner ma swoją).
+    private const long StructureLockKey = 875_142_002;
+
+    // Struktura (BOM) złożenia jest częścią tego, co się wydaje — tak jak nazwa i właściwości,
+    // zmienia się tylko w statusie "W pracy". Wcześniej wydane złożenie dawało się przebudować
+    // (dopisać komponent, zmienić ilość) bez nowej rewizji, więc wydana rewizja przestawała
+    // odpowiadać temu, co poszło do produkcji. Dotyczy listy dzieci RODZICA: wydany element dalej
+    // można dopiąć jako komponent do złożenia w pracy.
+    internal static IResult StructureLocked() => Results.BadRequest(
+        "The structure of this assembly can only be changed while it is In progress — set it back to In progress first.");
+
     public static void MapStructureEndpoints(this WebApplication app, string connectionString)
     {
         // GET /api/items/{id}/children — bezpośrednie dzieci (item_relations, depth=1) tego
@@ -132,6 +144,8 @@ static class StructureEndpoints
                         // Czy rodzaju elementu nie da się już zmienić: ma plik w którymś z czterech
                         // wyróżnionych pól, a te noszą jego numer w nazwie (zob. PropertyEndpoints).
                         ["kindLocked"] = reader.GetBoolean(20),
+                        // Nazwy też nie, chyba że element powstał bez nazwy w nazwie rekordu.
+                        ["nameLocked"] = reader.GetBoolean(20) && (reader.IsDBNull(21) || reader.GetBoolean(21)),
                         // Pełna nazwa rekordu z serwera: numer i -- zależnie od ustawienia zamrożonego
                         // na elemencie -- nazwa w nawiasie. Klienci jej nie składają (zob. ItemNumbering).
                         ["recordName"] = ItemNumbering.RecordName(
@@ -230,19 +244,19 @@ static class StructureEndpoints
         app.MapPost("/api/items/{parentId:guid}/children", async (Guid parentId, ChildRelationRequest body, HttpContext ctx) =>
         {
             if (parentId == body.ChildId)
-                return Results.BadRequest("Element nie może być podelementem samego siebie.");
+                return Results.BadRequest("An item cannot be a child of itself.");
 
             if (body.Quantity is <= 0)
-                return Results.BadRequest("Ilość musi być większa od zera.");
+                return Results.BadRequest("The quantity must be greater than zero.");
 
             var parentInfo = await ItemEndpoints.GetItemTypeAndStatus(connectionString, parentId);
             if (parentInfo is null)
-                return Results.NotFound("Element nadrzędny nie istnieje.");
+                return Results.NotFound("The parent item does not exist.");
             var childInfo = await ItemEndpoints.GetItemTypeAndStatus(connectionString, body.ChildId);
             if (childInfo is null)
-                return Results.NotFound("Element podrzędny nie istnieje.");
+                return Results.NotFound("The child item does not exist.");
             if (!ItemEndpoints.IsChildTypeAllowed(parentInfo.Value.ItemType, childInfo.Value.ItemType))
-                return Results.BadRequest("Do tego elementu nie można nic dodać w strukturze.");
+                return Results.BadRequest("Nothing can be added under this item in the structure.");
 
             await using var conn = new NpgsqlConnection(connectionString);
             await conn.OpenAsync();
@@ -259,6 +273,8 @@ static class StructureEndpoints
             var user = (CurrentUser)ctx.Items["CurrentUser"]!;
             if (!ItemEndpoints.CanEditOwnerLocked(user.Id, parentInfo.Value.OwnerId, parentInfo.Value.OwnerLocked))
                 return ItemEndpoints.OwnerLockedForbidden();
+            if (ItemEndpoints.IsLocked(parentInfo.Value.ItemType, parentInfo.Value.Status))
+                return StructureLocked();
 
             // Zapobiega cyklowi: odrzuć, jeśli parentId jest już potomkiem childId
             // (czyli dodanie tej krawędzi zamknęłoby pętlę w strukturze).
@@ -271,12 +287,23 @@ static class StructureEndpoints
                 )
                 SELECT 1 FROM descendants WHERE child_id = @parentId;
                 """;
-            await using (var cycleCmd = new NpgsqlCommand(cycleCheckSql, conn))
+            // Sprawdzenie cyklu, dopięcie i przejęcie projektu w jednej transakcji, pod blokadą
+            // wspólną dla wszystkich dopięć. Bez niej dwa równoległe żądania (A pod B i B pod A)
+            // przechodziły sprawdzenie, zanim któreś zapisało krawędź, i razem tworzyły cykl,
+            // na którym zapętlały się zapytania rekurencyjne po strukturze.
+            await using var tx = await conn.BeginTransactionAsync();
+            await using (var lockCmd = new NpgsqlCommand("SELECT pg_advisory_xact_lock(@key);", conn, tx))
+            {
+                lockCmd.Parameters.AddWithValue("key", StructureLockKey);
+                await lockCmd.ExecuteNonQueryAsync();
+            }
+
+            await using (var cycleCmd = new NpgsqlCommand(cycleCheckSql, conn, tx))
             {
                 cycleCmd.Parameters.AddWithValue("childId", body.ChildId);
                 cycleCmd.Parameters.AddWithValue("parentId", parentId);
                 if (await cycleCmd.ExecuteScalarAsync() is not null)
-                    return Results.BadRequest("Nie można dodać — spowodowałoby to cykl w strukturze.");
+                    return Results.BadRequest("Cannot add — it would create a cycle in the structure.");
             }
 
             // Nowa relacja trafia na koniec BOM-u rodzica (position = max + 1); przy aktualizacji
@@ -289,7 +316,7 @@ static class StructureEndpoints
                 )
                 ON CONFLICT (parent_id, child_id) DO UPDATE SET quantity = EXCLUDED.quantity;
                 """;
-            await using var cmd = new NpgsqlCommand(sql, conn);
+            await using var cmd = new NpgsqlCommand(sql, conn, tx);
             cmd.Parameters.AddWithValue("parentId", parentId);
             cmd.Parameters.AddWithValue("childId", body.ChildId);
             cmd.Parameters.AddWithValue("quantity", body.Quantity ?? 1);
@@ -315,12 +342,13 @@ static class StructureEndpoints
                     UPDATE items SET project_id = @projectId, show_in_tree = false
                     WHERE id IN (SELECT id FROM subtree) AND project_id IS NULL;
                     """;
-                await using var adoptCmd = new NpgsqlCommand(adoptSql, conn);
+                await using var adoptCmd = new NpgsqlCommand(adoptSql, conn, tx);
                 adoptCmd.Parameters.AddWithValue("childId", body.ChildId);
                 adoptCmd.Parameters.AddWithValue("projectId", parentProjectId);
                 await adoptCmd.ExecuteNonQueryAsync();
             }
 
+            await tx.CommitAsync();
             return Results.Ok();
         });
 
@@ -332,11 +360,11 @@ static class StructureEndpoints
         app.MapPatch("/api/items/{parentId:guid}/children/{childId:guid}/position", async (Guid parentId, Guid childId, PositionRequest body, HttpContext ctx) =>
         {
             if (body.Position <= 0)
-                return Results.BadRequest("L.p. musi być liczbą całkowitą większą od zera.");
+                return Results.BadRequest("The position must be a whole number greater than zero.");
 
             var parentInfo = await ItemEndpoints.GetItemTypeAndStatus(connectionString, parentId);
             if (parentInfo is null)
-                return Results.NotFound("Element nadrzędny nie istnieje.");
+                return Results.NotFound("The parent item does not exist.");
 
             await using var conn = new NpgsqlConnection(connectionString);
             await conn.OpenAsync();
@@ -347,6 +375,8 @@ static class StructureEndpoints
             var user = (CurrentUser)ctx.Items["CurrentUser"]!;
             if (!ItemEndpoints.CanEditOwnerLocked(user.Id, parentInfo.Value.OwnerId, parentInfo.Value.OwnerLocked))
                 return ItemEndpoints.OwnerLockedForbidden();
+            if (ItemEndpoints.IsLocked(parentInfo.Value.ItemType, parentInfo.Value.Status))
+                return StructureLocked();
 
             // Sprawdzenie "czy numer wolny" i UPDATE są tu jednym atomowym zapytaniem (zamiast
             // dawnych dwóch osobnych) — bazuje na ograniczeniu UNIQUE (parent_id, position)
@@ -365,7 +395,7 @@ static class StructureEndpoints
             }
             catch (PostgresException ex) when (ex.SqlState == "23505")
             {
-                return Results.Conflict("Ten numer L.p. jest już zajęty w tym BOM-ie.");
+                return Results.Conflict("This position is already taken in this BOM.");
             }
         });
 
@@ -376,7 +406,7 @@ static class StructureEndpoints
         {
             var parentInfo = await ItemEndpoints.GetItemTypeAndStatus(connectionString, parentId);
             if (parentInfo is null)
-                return Results.NotFound("Element nadrzędny nie istnieje.");
+                return Results.NotFound("The parent item does not exist.");
 
             await using var conn = new NpgsqlConnection(connectionString);
             await conn.OpenAsync();
@@ -387,6 +417,8 @@ static class StructureEndpoints
             var user = (CurrentUser)ctx.Items["CurrentUser"]!;
             if (!ItemEndpoints.CanEditOwnerLocked(user.Id, parentInfo.Value.OwnerId, parentInfo.Value.OwnerLocked))
                 return ItemEndpoints.OwnerLockedForbidden();
+            if (ItemEndpoints.IsLocked(parentInfo.Value.ItemType, parentInfo.Value.Status))
+                return StructureLocked();
 
             await using var tx = await conn.BeginTransactionAsync();
 
@@ -403,7 +435,7 @@ static class StructureEndpoints
             if (existingIds.Count != body.ChildIds.Count || existingIds.ToHashSet().SetEquals(body.ChildIds) is false)
             {
                 await tx.RollbackAsync();
-                return Results.BadRequest("Nowa kolejność musi zawierać dokładnie te same podelementy, co obecny BOM.");
+                return Results.BadRequest("The new order must contain exactly the same children as the current BOM.");
             }
 
             for (var i = 0; i < body.ChildIds.Count; i++)
@@ -426,7 +458,7 @@ static class StructureEndpoints
         {
             var parentInfo = await ItemEndpoints.GetItemTypeAndStatus(connectionString, parentId);
             if (parentInfo is null)
-                return Results.NotFound("Element nadrzędny nie istnieje.");
+                return Results.NotFound("The parent item does not exist.");
 
             await using var conn = new NpgsqlConnection(connectionString);
             await conn.OpenAsync();
@@ -437,6 +469,8 @@ static class StructureEndpoints
             var user = (CurrentUser)ctx.Items["CurrentUser"]!;
             if (!ItemEndpoints.CanEditOwnerLocked(user.Id, parentInfo.Value.OwnerId, parentInfo.Value.OwnerLocked))
                 return ItemEndpoints.OwnerLockedForbidden();
+            if (ItemEndpoints.IsLocked(parentInfo.Value.ItemType, parentInfo.Value.Status))
+                return StructureLocked();
 
             const string sql = "DELETE FROM item_relations WHERE parent_id = @parentId AND child_id = @childId;";
             await using var cmd = new NpgsqlCommand(sql, conn);
@@ -482,7 +516,7 @@ static class StructureEndpoints
             if (existingIds.Count != body.ItemIds.Count || existingIds.ToHashSet().SetEquals(body.ItemIds) is false)
             {
                 await tx.RollbackAsync();
-                return Results.BadRequest("Nowa kolejność musi zawierać dokładnie te same korzenie, co obecne drzewko.");
+                return Results.BadRequest("The new order must contain exactly the same roots as the current tree.");
             }
 
             for (var i = 0; i < body.ItemIds.Count; i++)

@@ -45,15 +45,15 @@ static class SettingsEndpoints
                 return Forbidden();
 
             if (string.IsNullOrWhiteSpace(body.NewPath))
-                return Results.BadRequest("Nowa ścieżka nie może być pusta.");
+                return Results.BadRequest("The new path cannot be empty.");
             if (!Path.IsPathRooted(body.NewPath))
-                return Results.BadRequest("Ścieżka musi być bezwzględna (np. /mnt/dysk/magazyn).");
+                return Results.BadRequest("The path must be absolute (e.g. /mnt/disk/storage).");
 
             var oldPath = Path.GetFullPath(storage.Path);
             var newPath = Path.GetFullPath(body.NewPath);
 
             if (string.Equals(oldPath, newPath, StringComparison.Ordinal))
-                return Results.BadRequest("Nowa ścieżka jest taka sama jak obecna.");
+                return Results.BadRequest("The new path is the same as the current one.");
 
             try
             {
@@ -64,7 +64,7 @@ static class SettingsEndpoints
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                return Results.BadRequest($"Nie można zapisać w podanej lokalizacji: {ex.Message}");
+                return Results.BadRequest($"Cannot write to the given location: {ex.Message}");
             }
 
             var migratedFiles = 0;
@@ -76,14 +76,10 @@ static class SettingsEndpoints
                 await conn.OpenAsync();
                 await using var tx = await conn.BeginTransactionAsync();
 
-                await RewriteFilePathsAsync(conn, tx, "items", oldPath, newPath);
-                await RewriteFilePathsAsync(conn, tx, "item_attachments", oldPath, newPath);
-                // client_nodes (dokumenty Klientów, zob. ClientEndpoints.cs) ma dokładnie ten
-                // sam kształt (id UUID + file_path TEXT) — bez tego wpisu pliki fizycznie
-                // przenoszone przez CopyDirectoryRecursive wyżej (obejmuje CAŁY storage.Path,
-                // w tym podkatalog "clients/") zostawałyby z file_path wskazującym na STARĄ,
-                // zaraz kasowaną lokalizację — każdy dokument Klienta 404-owałby trwale.
-                await RewriteFilePathsAsync(conn, tx, "client_nodes", oldPath, newPath);
+                // Wszystkie tabele ze ścieżkami (StoragePaths.FileTables) — pominięta tabela
+                // zostawiłaby file_path wskazujące na STARĄ, zaraz kasowaną lokalizację, i jej
+                // pliki 404-owałyby trwale (tak było z załącznikami projektu i weryfikacji).
+                await StoragePaths.RelocateAllAsync(conn, tx, oldPath, newPath, File.Exists);
 
                 await tx.CommitAsync();
 
@@ -99,7 +95,8 @@ static class SettingsEndpoints
         });
 
         // POST /api/settings/storage/clear-database — kasuje wybrane kategorie danych
-        // (projekty/elementy, katalog Materiałów, katalog Producentów, katalog Klientów),
+        // (projekty/elementy, katalog Materiałów, katalog Obróbek, katalog Producentów,
+        // katalog Klientów, dane Firmy — nazwa i logo),
         // niezależnie od siebie — do wyboru w body. Zawsze zostają nietknięte: konta
         // użytkowników i ustawienia serwera (backup, prefiksy numeracji).
         app.MapPost("/api/settings/storage/clear-database", async (HttpContext ctx, ClearDatabaseRequest body) =>
@@ -107,8 +104,8 @@ static class SettingsEndpoints
             if (!AuthEndpoints.IsAdmin(ctx))
                 return Forbidden();
 
-            if (!body.Projects && !body.Materials && !body.Manufacturers && !body.Clients)
-                return Results.BadRequest("Wybierz przynajmniej jedną kategorię do wyczyszczenia.");
+            if (!body.Projects && !body.Materials && !body.Processes && !body.Manufacturers && !body.Clients && !body.Company)
+                return Results.BadRequest("Choose at least one category to clear.");
 
             await using var conn = new NpgsqlConnection(connectionString);
             await conn.OpenAsync();
@@ -140,6 +137,13 @@ static class SettingsEndpoints
                 // (POST .../item-number-sequence/reset), który musi się przed tym bronić.
                 await using (var cmd = new NpgsqlCommand("ALTER SEQUENCE item_number_seq RESTART WITH 1;", conn))
                     await cmd.ExecuteNonQueryAsync();
+
+                // Tagi istnieją niezależnie od elementów (item_tags kasuje się kaskadą, same tagi
+                // nie), więc po wyczyszczeniu projektów zostawały wszystkie — w podpowiedziach i
+                // filtrze "Całej bazy", przy pustej bazie. Usuwane są te, których nic już nie nosi.
+                await using (var cmd = new NpgsqlCommand(
+                    "DELETE FROM tags t WHERE NOT EXISTS (SELECT 1 FROM item_tags it WHERE it.tag_id = t.id);", conn))
+                    await cmd.ExecuteNonQueryAsync();
             }
 
             if (body.Clients)
@@ -157,6 +161,21 @@ static class SettingsEndpoints
                 // Prosty, samodzielny katalog bez własnych plików na dysku (Części
                 // trzymają tylko nazwę materiału jako wolny tekst we properties, bez FK).
                 await using var cmd = new NpgsqlCommand("DELETE FROM materials;", conn);
+                await cmd.ExecuteNonQueryAsync();
+            }
+
+            if (body.Processes)
+            {
+                // Jak materiały: samodzielny katalog bez plików na dysku; elementy trzymają
+                // tylko nazwy obróbek w properties.processes, bez FK, więc zostają nietknięte.
+                await using var cmd = new NpgsqlCommand("DELETE FROM processes;", conn);
+                await cmd.ExecuteNonQueryAsync();
+            }
+
+            if (body.Company)
+            {
+                // Nazwa i logo firmy (Ustawienia -> Firma, migracja 067) — jeden wiersz w bazie.
+                await using var cmd = new NpgsqlCommand("DELETE FROM company_profile;", conn);
                 await cmd.ExecuteNonQueryAsync();
             }
 
@@ -217,18 +236,26 @@ static class SettingsEndpoints
             if (!AuthEndpoints.IsAdmin(ctx))
                 return Forbidden();
 
-            byte[] bytes;
+            // Archiwum powstaje w pliku tymczasowym i jest wysyłane strumieniem, który usuwa plik
+            // po wysłaniu — zob. TempFiles. Wcześniej całe ZIP-y trafiały do pamięci.
+            var zipPath = TempFiles.NewPath("pdm_backup_download", ".zip");
             try
             {
-                bytes = await CreateBackupZipAsync(connectionString, storage);
+                await CreateBackupZipAsync(connectionString, storage, zipPath);
             }
             catch (BackupFailedException ex)
             {
+                TempFiles.TryDelete(zipPath);
                 return Results.Problem(ex.Message);
+            }
+            catch
+            {
+                TempFiles.TryDelete(zipPath);
+                throw;
             }
 
             var fileName = $"pdm-backup-{DateTime.Now:yyyy-MM-dd_HHmm}.zip";
-            return Results.File(bytes, "application/zip", fileName);
+            return Results.File(TempFiles.OpenDeleteOnClose(zipPath), "application/zip", fileName);
         });
 
         // GET /api/settings/backup-schedule — bieżący harmonogram automatycznej kopii zapasowej.
@@ -249,17 +276,17 @@ static class SettingsEndpoints
                 return Forbidden();
 
             if (body.Frequency != "daily" && body.Frequency != "weekly" && body.Frequency != "monthly")
-                return Results.BadRequest("Nieprawidłowa częstotliwość — dozwolone: 'daily', 'weekly', 'monthly'.");
+                return Results.BadRequest("Invalid frequency — allowed: 'daily', 'weekly', 'monthly'.");
             if (body.Frequency == "weekly" && (body.DayOfWeek is null || body.DayOfWeek is < 0 or > 6))
-                return Results.BadRequest("Dla częstotliwości 'weekly' wymagany jest 'dayOfWeek' w zakresie 0-6.");
+                return Results.BadRequest("Frequency 'weekly' requires 'dayOfWeek' in the range 0-6.");
             if (body.Frequency == "monthly" && (body.DayOfMonth is null || body.DayOfMonth is < 1 or > 31))
-                return Results.BadRequest("Dla częstotliwości 'monthly' wymagany jest 'dayOfMonth' w zakresie 1-31.");
+                return Results.BadRequest("Frequency 'monthly' requires 'dayOfMonth' in the range 1-31.");
             if (body.Hour is < 0 or > 23)
-                return Results.BadRequest("Godzina musi być w zakresie 0-23.");
+                return Results.BadRequest("The hour must be in the range 0-23.");
             if (body.Minute is < 0 or > 59)
-                return Results.BadRequest("Minuta musi być w zakresie 0-59.");
+                return Results.BadRequest("The minute must be in the range 0-59.");
             if (body.RetentionCount is < 1 or > 365)
-                return Results.BadRequest("Liczba przechowywanych kopii musi być w zakresie 1-365.");
+                return Results.BadRequest("The number of kept copies must be in the range 1-365.");
 
             await using var conn = new NpgsqlConnection(connectionString);
             await conn.OpenAsync();
@@ -296,12 +323,14 @@ static class SettingsEndpoints
                 return Forbidden();
 
             if (!request.HasFormContentType)
-                return Results.BadRequest("Oczekiwano danych multipart/form-data.");
+                return Results.BadRequest("Expected multipart/form-data.");
 
             var form = await request.ReadFormAsync();
             var file = form.Files.GetFile("file");
             if (file is null || file.Length == 0)
-                return Results.BadRequest("Brak pliku kopii zapasowej w polu 'file'.");
+                return Results.BadRequest("No backup file in the 'file' field.");
+            // Podmienić pliki także wtedy, gdy pg_restore zgłosi błędy (zob. niżej).
+            var replaceFilesDespiteErrors = string.Equals(form["replaceFilesDespiteErrors"], "true", StringComparison.OrdinalIgnoreCase);
 
             var tempDir = Path.Combine(Path.GetTempPath(), $"pdm_restore_{Guid.NewGuid():N}");
             Directory.CreateDirectory(tempDir);
@@ -318,14 +347,14 @@ static class SettingsEndpoints
                 }
                 catch (InvalidDataException)
                 {
-                    return Results.BadRequest("Przesłany plik nie jest poprawnym archiwum ZIP.");
+                    return Results.BadRequest("The uploaded file is not a valid ZIP archive.");
                 }
 
                 var dumpPath = Path.Combine(extractDir, "database.dump");
                 if (!File.Exists(dumpPath))
                 {
                     return Results.BadRequest(
-                        "Plik ZIP nie zawiera database.dump — to nie jest kopia zapasowa EasyPDM.");
+                        "The ZIP has no database.dump — it is not an EasyPDM backup.");
                 }
 
                 var csb = new NpgsqlConnectionStringBuilder(connectionString);
@@ -339,21 +368,27 @@ static class SettingsEndpoints
                 psi.ArgumentList.Add(csb.Host ?? "localhost");
                 psi.ArgumentList.Add("-p");
                 psi.ArgumentList.Add((csb.Port == 0 ? 5432 : csb.Port).ToString());
-                // Tabele w tej bazie należą do "postgres" (schemat był zakładany tą rolą —
-                // ten sam powód, dla którego część migracji w db/migrations/ wymaga
-                // uruchomienia jako "postgres", nie zwykłego pdm_user z connection stringa).
-                // --clean musi więc łączyć się jako właściciel, inaczej DROP/CREATE każdej
-                // tabeli kończy się błędem "must be owner of table" i restore nic nie zmienia.
+                // Rola i hasło z connection stringa, jak przy pg_dump. Wcześniej było tu na sztywno
+                // "postgres" bez hasła, z czasów gdy schemat zakładała ta rola; od 0.6 ładuje go rola
+                // aplikacji (pdm_user w Dockerze i na Windows, easypdm w instalacji natywnej) i to
+                // ona jest właścicielem tabel. Roli "postgres" bez hasła w tych wdrożeniach nie ma,
+                // więc przywracanie kończyło się błędem logowania.
                 psi.ArgumentList.Add("-U");
-                psi.ArgumentList.Add("postgres");
+                psi.ArgumentList.Add(csb.Username ?? "");
                 psi.ArgumentList.Add("-d");
                 psi.ArgumentList.Add(csb.Database ?? "");
                 psi.ArgumentList.Add("--clean");
                 psi.ArgumentList.Add("--if-exists");
+                // Kopia z innego wdrożenia ma innego właściciela i inne GRANT-y (np. pdm_user
+                // zamiast easypdm). Obiekty mają należeć do roli, która przywraca, a uprawnienia
+                // właściciel ma z urzędu — bez tych opcji każdy cudzy ALTER OWNER/GRANT to błąd.
+                psi.ArgumentList.Add("--no-owner");
+                psi.ArgumentList.Add("--no-privileges");
                 psi.ArgumentList.Add(dumpPath);
+                psi.Environment["PGPASSWORD"] = csb.Password ?? "";
 
                 using var process = Process.Start(psi)
-                    ?? throw new InvalidOperationException("Nie udało się uruchomić pg_restore.");
+                    ?? throw new InvalidOperationException("Could not start pg_restore.");
                 var stderr = await process.StandardError.ReadToEndAsync();
                 await process.WaitForExitAsync();
 
@@ -384,8 +419,35 @@ static class SettingsEndpoints
                 if (!databaseLooksRestored)
                 {
                     return Results.Problem(
-                        $"pg_restore najprawdopodobniej się nie powiódł (kod wyjścia {process.ExitCode}) — " +
-                        $"baza nie ma oczekiwanej struktury po przywróceniu. Magazyn plików NIE został ruszony.\n{stderr}");
+                        $"pg_restore most likely failed (exit code {process.ExitCode}) — " +
+                        $"the database does not have the expected structure after the restore. File storage was NOT touched.\n{stderr}");
+                }
+
+                // pg_restore zgłosił błędy, ale baza ma podstawową strukturę. Może to być nieszkodliwe
+                // ostrzeżenie albo prawdziwy częściowy błąd — tego nie da się rozstrzygnąć z kodu
+                // wyjścia. Bez wyraźnej zgody pliki NIE są podmieniane, żeby baza i magazyn nie
+                // pochodziły z różnych chwil; administrator widzi błędy i może przywrócić jeszcze
+                // raz z zaznaczonym "podmień pliki mimo błędów". Migracje i tak się wykonują, bo baza
+                // jest już zmieniona.
+                if (process.ExitCode != 0 && !replaceFilesDespiteErrors)
+                {
+                    try
+                    {
+                        await MigrationRunner.ApplyPendingMigrationsAsync(connectionString, app.Logger);
+                    }
+                    catch (Exception ex)
+                    {
+                        app.Logger.LogError(ex, "Restore: migrations after a restore with errors failed.");
+                    }
+                    return Results.Ok(new
+                    {
+                        success = false,
+                        warnings = stderr,
+                        filesRestored = 0,
+                        filesReplaced = false,
+                        pathsRewritten = 0,
+                        filesMissing = 0,
+                    });
                 }
 
                 var filesRestored = 0;
@@ -407,7 +469,36 @@ static class SettingsEndpoints
                     filesRestored = CopyDirectoryRecursive(storageBackupDir, storage.Path);
                 }
 
-                return Results.Ok(new { success = process.ExitCode == 0, warnings = stderr, filesRestored });
+                // Kopia mogła powstać w starszej wersji programu. Migracje wykonuje się przy starcie,
+                // więc bez tego baza zostawała ze starym schematem aż do restartu i program sypał
+                // błędami na brakujących kolumnach.
+                try
+                {
+                    await MigrationRunner.ApplyPendingMigrationsAsync(connectionString, app.Logger);
+                }
+                catch (Exception ex)
+                {
+                    return Results.Problem(
+                        "The database and files were restored, but updating the database to this program version " +
+                        $"failed: {ex.Message}. See the program logs for details.");
+                }
+
+                // Ścieżki plików w bazie wskazują katalog magazynu z serwera, na którym zrobiono
+                // kopię. Na tym serwerze magazyn może leżeć gdzie indziej — wtedy każdy plik dawał
+                // 404. Po migracjach, bo dopiero wtedy istnieją wszystkie tabele ze ścieżkami.
+                var rootEntryPath = Path.Combine(extractDir, StorageRootEntry);
+                var oldRoot = File.Exists(rootEntryPath) ? (await File.ReadAllTextAsync(rootEntryPath)).Trim() : null;
+                int pathsRewritten, filesMissing;
+                await using (var pathConn = new NpgsqlConnection(connectionString))
+                {
+                    await pathConn.OpenAsync();
+                    await using var pathTx = await pathConn.BeginTransactionAsync();
+                    (pathsRewritten, filesMissing) = await StoragePaths.RelocateAllAsync(
+                        pathConn, pathTx, string.IsNullOrEmpty(oldRoot) ? null : oldRoot, storage.Path, File.Exists);
+                    await pathTx.CommitAsync();
+                }
+
+                return Results.Ok(new { success = process.ExitCode == 0, warnings = stderr, filesRestored, filesReplaced = true, pathsRewritten, filesMissing });
             }
             finally
             {
@@ -460,11 +551,11 @@ static class SettingsEndpoints
             if (!AuthEndpoints.IsAdmin(ctx))
                 return Forbidden();
             if (!ItemNumberPrefixKinds.Contains(rodzaj))
-                return Results.BadRequest("Nieprawidłowy rodzaj.");
+                return Results.BadRequest("Invalid kind.");
 
             var prefix = string.IsNullOrWhiteSpace(body.Prefix) ? null : body.Prefix.Trim();
             if (prefix is not null && prefix.Length > 4)
-                return Results.BadRequest("Prefiks może mieć maksymalnie 4 znaki.");
+                return Results.BadRequest("A prefix can be at most 4 characters.");
 
             await using var conn = new NpgsqlConnection(connectionString);
             await conn.OpenAsync();
@@ -520,9 +611,9 @@ static class SettingsEndpoints
             if (!AuthEndpoints.IsAdmin(ctx))
                 return Forbidden();
             if (body.Digits is < 0 or > 10)
-                return Results.BadRequest("Liczba cyfr musi mieścić się w zakresie 0-10.");
+                return Results.BadRequest("The number of digits must be in the range 0-10.");
             if (body.Digits is null && body.WithName is null)
-                return Results.BadRequest("Podaj przynajmniej jedno z pól: 'digits', 'withName'.");
+                return Results.BadRequest("Give at least one of the fields: 'digits', 'withName'.");
 
             await using var conn = new NpgsqlConnection(connectionString);
             await conn.OpenAsync();
@@ -546,6 +637,65 @@ static class SettingsEndpoints
                 digits = await ItemNumbering.GetDigitsAsync(conn),
                 withName = await ItemNumbering.GetWithNameAsync(conn),
             });
+        });
+
+        // GET /api/settings/release-policy
+        // Czy status "Wydany" może nadać tylko administrator. Czyta każdy zalogowany: zwykły
+        // użytkownik potrzebuje tej informacji, żeby przycisk "Wydany" był u niego wyszarzony
+        // z wyjaśnieniem, zamiast kończyć się błędem z serwera.
+        app.MapGet("/api/settings/release-policy", async () =>
+        {
+            await using var conn = new NpgsqlConnection(connectionString);
+            await conn.OpenAsync();
+            return Results.Ok(new { adminOnly = await ReleasePolicy.GetAdminOnlyAsync(conn) });
+        });
+
+        // PATCH /api/settings/release-policy   body: { "adminOnly": true }
+        // Zmienia tylko administrator. Elementy już wydane zostają wydane -- reguła dotyczy
+        // wyłącznie kolejnych przejść na "Wydany" (PATCH /api/items/{id}/status).
+        app.MapPatch("/api/settings/release-policy", async (HttpContext ctx, ReleasePolicyRequest body) =>
+        {
+            if (!AuthEndpoints.IsAdmin(ctx))
+                return Forbidden();
+
+            await using var conn = new NpgsqlConnection(connectionString);
+            await conn.OpenAsync();
+            // Upsert z tego samego powodu co przy formacie numeru: system_state bywa pusta.
+            await using var cmd = new NpgsqlCommand("""
+                INSERT INTO system_state (id, release_admin_only) VALUES (true, @adminOnly)
+                ON CONFLICT (id) DO UPDATE SET release_admin_only = @adminOnly;
+                """, conn);
+            cmd.Parameters.AddWithValue("adminOnly", body.AdminOnly);
+            await cmd.ExecuteNonQueryAsync();
+            return Results.Ok(new { adminOnly = await ReleasePolicy.GetAdminOnlyAsync(conn) });
+        });
+
+        // GET /api/settings/catalog-policy
+        // Czy katalogi (Materiały, Obróbki, Producenci, Klienci) zmienia tylko administrator.
+        // Czyta każdy zalogowany, żeby widoki katalogów mogły u zwykłego użytkownika schować
+        // przyciski edycji i wyjaśnić dlaczego. Samej reguły pilnuje middleware w Program.cs.
+        app.MapGet("/api/settings/catalog-policy", async () =>
+        {
+            await using var conn = new NpgsqlConnection(connectionString);
+            await conn.OpenAsync();
+            return Results.Ok(new { adminOnly = await CatalogPolicy.GetAdminOnlyAsync(conn) });
+        });
+
+        // PATCH /api/settings/catalog-policy   body: { "adminOnly": true } — tylko administrator.
+        app.MapPatch("/api/settings/catalog-policy", async (HttpContext ctx, ReleasePolicyRequest body) =>
+        {
+            if (!AuthEndpoints.IsAdmin(ctx))
+                return Forbidden();
+
+            await using var conn = new NpgsqlConnection(connectionString);
+            await conn.OpenAsync();
+            await using var cmd = new NpgsqlCommand("""
+                INSERT INTO system_state (id, catalogs_admin_only) VALUES (true, @adminOnly)
+                ON CONFLICT (id) DO UPDATE SET catalogs_admin_only = @adminOnly;
+                """, conn);
+            cmd.Parameters.AddWithValue("adminOnly", body.AdminOnly);
+            await cmd.ExecuteNonQueryAsync();
+            return Results.Ok(new { adminOnly = await CatalogPolicy.GetAdminOnlyAsync(conn) });
         });
 
         // GET /api/settings/item-number-sequence
@@ -590,7 +740,7 @@ static class SettingsEndpoints
             if (!AuthEndpoints.IsAdmin(ctx))
                 return Forbidden();
             if (body.NextNumber < 1)
-                return Results.BadRequest("Numer musi być dodatnią liczbą całkowitą.");
+                return Results.BadRequest("The number must be a positive whole number.");
 
             await using var conn = new NpgsqlConnection(connectionString);
             await conn.OpenAsync();
@@ -617,8 +767,8 @@ static class SettingsEndpoints
                 {
                     await tx.RollbackAsync();
                     return Results.BadRequest(
-                        $"Nie można cofnąć numeracji do {body.NextNumber} -- w bazie jest już element z numerem " +
-                        $"{body.NextNumber} lub wyższym. Usuń go (albo wybierz niższy numer) i spróbuj ponownie.");
+                        $"Numbering cannot be rewound to {body.NextNumber} -- the database already has an item numbered " +
+                        $"{body.NextNumber} or higher. Delete it (or choose a lower number) and try again.");
                 }
             }
 
@@ -633,7 +783,7 @@ static class SettingsEndpoints
     }
 
     // Pierwsze 4 to rodzaje Części (properties.rodzaj) — te same wartości co w
-    // EasyPDMUpload.FCMacro i PartPropertyForm/add-node-dialog w aplikacji webowej.
+    // upload.py (FreeCAD) i PartPropertyForm/add-node-dialog w aplikacji webowej.
     // "Zlozenie" to sztuczny, dodatkowy klucz (NIE wartość properties.rodzaj): prefiks
     // złożenia WYKONYWANEGO, historycznie wspólny dla wszystkich złożeń. Złożenie ma dziś
     // własne trzy rodzaje (Wykonywane/Zakupowe/Klienta), ale tylko wykonywane numeruje się
@@ -645,7 +795,9 @@ static class SettingsEndpoints
     // Wspólna logika pg_dump + spakowanie magazynu plików w ZIP — używana zarówno przez
     // GET /api/settings/backup (pobranie ręczne, zwraca do przeglądarki), jak i przez
     // ScheduledBackupService (kopia automatyczna wg harmonogramu, zapisywana na dysku).
-    internal static async Task<byte[]> CreateBackupZipAsync(string connectionString, StorageSettings storage)
+    // Zapisuje kopię (pg_dump + magazyn plików) jako ZIP pod zipPath. Do pliku, nie do pamięci:
+    // magazyn plików potrafi ważyć gigabajty.
+    internal static async Task CreateBackupZipAsync(string connectionString, StorageSettings storage, string zipPath)
     {
         var tempDir = Path.Combine(Path.GetTempPath(), $"pdm_backup_{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
@@ -680,16 +832,21 @@ static class SettingsEndpoints
             psi.Environment["PGPASSWORD"] = csb.Password ?? "";
 
             using var process = Process.Start(psi)
-                ?? throw new InvalidOperationException("Nie udało się uruchomić pg_dump.");
+                ?? throw new InvalidOperationException("Could not start pg_dump.");
             var stderr = await process.StandardError.ReadToEndAsync();
             await process.WaitForExitAsync();
             if (process.ExitCode != 0)
-                throw new BackupFailedException($"pg_dump zakończył się błędem: {stderr}");
+                throw new BackupFailedException($"pg_dump failed: {stderr}");
 
-            var zipPath = Path.Combine(tempDir, "backup.zip");
             using (var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
             {
                 zip.CreateEntryFromFile(dumpPath, "database.dump");
+                // Katalog magazynu w chwili kopii — ścieżki plików w bazie są bezwzględne, więc
+                // przywrócenie na serwerze z innym katalogiem magazynu musi wiedzieć, jaki
+                // początek ścieżki podmienić (zob. StoragePaths.Relocate).
+                var rootEntry = zip.CreateEntry(StorageRootEntry);
+                await using (var writer = new StreamWriter(rootEntry.Open()))
+                    await writer.WriteAsync(storage.Path);
                 if (Directory.Exists(storage.Path))
                 {
                     foreach (var file in Directory.EnumerateFiles(storage.Path, "*", SearchOption.AllDirectories))
@@ -700,7 +857,6 @@ static class SettingsEndpoints
                 }
             }
 
-            return await File.ReadAllBytesAsync(zipPath);
         }
         finally
         {
@@ -743,33 +899,6 @@ static class SettingsEndpoints
         return count;
     }
 
-    // "table" jest zawsze jedną z dwóch literalnych, stałych wartości podanych niżej w tym
-    // pliku (nigdy danymi od użytkownika), więc budowanie z niej SQL-a przez interpolację
-    // jest tu bezpieczne.
-    private static async Task RewriteFilePathsAsync(
-        NpgsqlConnection conn, NpgsqlTransaction tx, string table, string oldRoot, string newRoot)
-    {
-        var rows = new List<(Guid Id, string OldPath)>();
-        await using (var selectCmd = new NpgsqlCommand($"SELECT id, file_path FROM {table} WHERE file_path IS NOT NULL;", conn, tx))
-        {
-            await using var reader = await selectCmd.ExecuteReaderAsync();
-            while (await reader.ReadAsync())
-                rows.Add((reader.GetGuid(0), reader.GetString(1)));
-        }
-
-        foreach (var (id, oldFilePath) in rows)
-        {
-            if (!oldFilePath.StartsWith(oldRoot, StringComparison.Ordinal))
-                continue;
-
-            var newFilePath = newRoot + oldFilePath[oldRoot.Length..];
-            await using var updateCmd = new NpgsqlCommand($"UPDATE {table} SET file_path = @newPath WHERE id = @id;", conn, tx);
-            updateCmd.Parameters.AddWithValue("newPath", newFilePath);
-            updateCmd.Parameters.AddWithValue("id", id);
-            await updateCmd.ExecuteNonQueryAsync();
-        }
-    }
-
     private static async Task PersistStorageRootAsync(string appSettingsPath, string newPath)
     {
         // Plik może jeszcze nie istnieć (typowe dla appsettings.Local.json na "czystej"
@@ -781,7 +910,9 @@ static class SettingsEndpoints
         await File.WriteAllTextAsync(appSettingsPath, node.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
     }
 
-    private static IResult Forbidden() => Results.Text("Wymagane uprawnienia administratora.", statusCode: StatusCodes.Status403Forbidden);
+    private const string StorageRootEntry = "storage-root.txt";
+
+    private static IResult Forbidden() => Results.Text("Administrator rights required.", statusCode: StatusCodes.Status403Forbidden);
 }
 
 // Rzucany, gdy samo pg_dump zawiedzie (odróżniony od zwykłych wyjątków I/O, żeby
@@ -790,7 +921,9 @@ class BackupFailedException(string message) : Exception(message);
 
 record MoveStorageRequest(string NewPath, bool MigrateExisting);
 
-record ClearDatabaseRequest(bool Projects, bool Materials, bool Manufacturers, bool Clients);
+// Processes i Company są na końcu i mają wartość domyślną: starszy klient, który tych pól nie
+// wysyła, nie czyści katalogu obróbek ani danych firmy.
+record ClearDatabaseRequest(bool Projects, bool Materials, bool Manufacturers, bool Clients, bool Processes = false, bool Company = false);
 
 record BackupSchedule(
     bool Enabled, string Frequency, int? DayOfWeek, int? DayOfMonth, int Hour, int Minute, DateTime? LastRunAt,
@@ -801,4 +934,5 @@ record BackupScheduleRequest(
 
 record ItemNumberPrefixRequest(string? Prefix);
 record ItemNumberFormatRequest(int? Digits, bool? WithName);
+record ReleasePolicyRequest(bool AdminOnly);
 record ResetItemNumberSequenceRequest(int NextNumber);

@@ -18,7 +18,8 @@ static class NotificationEndpoints
         "status_review", "status_released", "status_regressed", "new_revision",
         "project_assigned", "project_unassigned", "project_deleted",
         "password_changed", "low_disk_space", "sample_project",
-        "client_verification_needs_work", "client_verification_verified"
+        "client_verification_needs_work", "client_verification_verified",
+        "assembly_assigned", "progress_reviewed"
     ];
 
     public static void MapNotificationEndpoints(this WebApplication app, string connectionString)
@@ -106,6 +107,22 @@ static class NotificationEndpoints
             return Results.Ok();
         });
 
+        // DELETE /api/notifications — deletes ALL of the caller's notifications, so a long list
+        // need not be cleared one by one. Only the caller's own rows (WHERE user_id), as above.
+        app.MapDelete("/api/notifications", async (HttpContext ctx) =>
+        {
+            var user = (CurrentUser)ctx.Items["CurrentUser"]!;
+
+            await using var conn = new NpgsqlConnection(connectionString);
+            await conn.OpenAsync();
+
+            await using var cmd = new NpgsqlCommand("DELETE FROM notifications WHERE user_id = @userId;", conn);
+            cmd.Parameters.AddWithValue("userId", user.Id);
+            await cmd.ExecuteNonQueryAsync();
+
+            return Results.Ok();
+        });
+
         // POST /api/notifications/read-all — oznacza WSZYSTKIE powiadomienia wołającego.
         app.MapPost("/api/notifications/read-all", async (HttpContext ctx) =>
         {
@@ -156,7 +173,7 @@ static class NotificationEndpoints
         app.MapPatch("/api/notification-preferences", async (HttpContext ctx, NotificationPreferenceRequest body) =>
         {
             if (!AllTypes.Contains(body.Type))
-                return Results.BadRequest("Nieprawidłowy typ powiadomienia.");
+                return Results.BadRequest("Invalid notification type.");
 
             var user = (CurrentUser)ctx.Items["CurrentUser"]!;
 

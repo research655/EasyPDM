@@ -4,13 +4,13 @@
 
 Dieses Dokument richtet sich an den Administrator, der EasyPDM installiert/betreut, sowie
 an Entwickler. Eine Beschreibung des Werkzeugs selbst (wozu es dient und wie man es beim
-Konstruieren benutzt) finden Sie in [README.de.md](README.de.md).
+Konstruieren benutzt) finden Sie im [Wiki](https://github.com/pawelcel/EasyPDM/wiki) (auf Englisch).
 
 ## Status
 
 Projekte und Elemente werden manuell über die Web-Anwendung erstellt (Datei-Upload direkt
-in den Speicher der API) oder über das FreeCAD- (`EasyPDM.FreeCad/`), SolidWorks-
-(`EasyPDM.SolidWorks/`) oder Autodesk-Inventor-Makro (`EasyPDM.Inventor/`), die dieselbe
+in den Speicher der API) oder über das FreeCAD-Add-on ([pawelcel/EasyPDM-FreeCAD-Addon](https://github.com/pawelcel/EasyPDM-FreeCAD-Addon)), das SolidWorks-
+([pawelcel/EasyPDM-SolidWorks-Addon](https://github.com/pawelcel/EasyPDM-SolidWorks-Addon)) oder Autodesk-Inventor-Makro (`EasyPDM.Inventor/`), die dieselbe
 API aufrufen.
 Der frühere Ansatz mit Festplatten-Scan (`EasyPDM.Core`, `EasyPDM.Indexer`) wurde aus dem
 Repo entfernt — er war seit Migration `002` nicht mehr mit dem Schema kompatibel und
@@ -25,7 +25,7 @@ getestet auf: CachyOS, .NET 10, PostgreSQL 18.
 
 - **`db/schema.sql`** — das vollständige Schema von Grund auf (aktueller Stand nach allen
   Migrationen).
-- **`db/migrations/`** — Migrationen `002`–`046` für eine bereits bestehende Datenbank:
+- **`db/migrations/`** — Migrationen `002`–`086` für eine bereits bestehende Datenbank:
   Projekte, Elementtypen, Sichtbarkeit im Baum, Status/Revisionen, Materialien
   (+ Gruppen/Untergruppen), Anhänge, Stücklisten-Reihenfolge, Revisionskommentare,
   Anmeldung und Rollen, Projekteigenschaften, kaskadierendes Löschen, Reihenfolge der
@@ -45,8 +45,14 @@ getestet auf: CachyOS, .NET 10, PostgreSQL 18.
   dieselbe `name2_id`-Aufteilung bei `client_nodes`, sodass jede Name 2 ihre eigenen
   Dateien haben kann, unabhängig vom Dateibaum des Kunden selbst, sowie eine neue
   Anhang-Rolle `"drawing"` (neben `pdf`/`step`/`cad`) für eine SolidWorks-Zeichnung
-  (.SLDDRW), die neben der eigenen CAD-Datei des Teils/der Baugruppe hochgeladen wird.
-  Seit Migration 027 sind die Dateien aus diesem Ordner in das Programm eingebettet (embedded
+  (.SLDDRW), die neben der eigenen CAD-Datei des Teils/der Baugruppe hochgeladen wird;
+  danach Name 2 des Kunden am Projekt, geschlossene Projekte, Revisionsnummer an Anhängen, der
+  Projektleiter beim Kunden, Kundenprüfung, Projektdokumente, Nummerierungseinstellungen
+  (Stellen, Name im Datensatznamen), die Modellbild-Rolle, Bearbeitungen,
+  Dokumentationssprachen und Übersetzungen, Vor- und Nachnamen der Benutzer, Firmendaten,
+  Beschriftungen in Dokumenten, Makro-Tokens, gehashte Sitzungstokens, die Änderungshistorie
+  eines Elements, Upload-Regeln, das Blattformat eines PDFs, (081) jede CAD-Dateiversion, die
+  ein Element hatte, und (082, 083) die Personen auf Kundenseite eines Projekts mit ihren Rollen, eine Person auch mehrfach, und (084) die Unternehmensseite: Projektleitung unter den Benutzern, Team mit Rollen und wer an welcher Baugruppe arbeitet. Seit Migration 027 sind die Dateien aus diesem Ordner in das Programm eingebettet (embedded
   resources) und werden **automatisch bei jedem Start** angewendet — siehe
   `MigrationRunner.cs` und "Inbetriebnahme" unten — sie müssen nicht mehr manuell per
   psql ausgeführt werden.
@@ -65,32 +71,15 @@ getestet auf: CachyOS, .NET 10, PostgreSQL 18.
   EasyPDM.Api.Tests` (die Connection-String zeigt standardmäßig auf ein lokales
   `pdm`/`pdm_user` — überschreibbar über die Variable
   `EASYPDM_TEST_CONNECTION_STRING`, genau wie in der CI).
-- **`EasyPDM.FreeCad/`** — zwei Makros: `EasyPDMUpload.FCMacro` (wird aus FreeCAD heraus
-  ausgeführt, speichert das aktive Dokument, delegiert die Wahl von Projekt/neu-oder-
-  vorhanden/Eigenschaften an den Browser, erstellt ein Teil/eine Baugruppe im PDM, hängt
-  die Datei als Anhang an, exportiert STEP und benennt die lokale Datei in
-  `nummer(name)` um) und `EasyPDMDownload.FCMacro` (die umgekehrte Richtung: Teil/
-  Baugruppe im Browser auswählen, zusammen mit dem GESAMTEN Baum der
-  Baugruppenkomponenten abrufen — damit sich `App::Link`-Referenzen auflösen — und sofort
-  in FreeCAD öffnen; überspringt bereits heruntergeladene Dateien, fragt vor dem
-  Überschreiben einer älteren Revision durch eine neuere). **Beide Makros sind in ihrer
-  aktuellen Version (Browser-basierter Ablauf) auf einem echten FreeCAD ungetestet** —
-  siehe `EasyPDM.FreeCad/README.md`.
-- **`EasyPDM.SolidWorks/`** — das Gegenstück zu oben für SolidWorks (VBA-Makros
-  `EasyPDMUpload.bas`/`EasyPDMDownload.bas`), mit demselben Browser-basierten Ablauf,
-  STEP-Export und automatischer Erkennung des Baugruppenbaums. **Nicht auf einem echten
-  SolidWorks verifiziert** — siehe `EasyPDM.SolidWorks/README.md` für Details und bekannte
-  Risiken.
-- **`EasyPDM.Inventor/`** — das Gegenstück zu oben für Autodesk Inventor (VBA-Makros
-  `EasyPDMUpload.bas`/`EasyPDMDownload.bas`), portiert aus `EasyPDM.SolidWorks/` mit
-  demselben Browser-basierten Ablauf, STEP/PDF-Export und automatischer Erkennung des
-  Baugruppenbaums. **Nicht auf einem echten Inventor verifiziert** — siehe
-  `EasyPDM.Inventor/README.md` für Details und bekannte Risiken.
+- **FreeCAD** — seit 0.9 in einem eigenen Repository, [pawelcel/EasyPDM-FreeCAD-Addon](https://github.com/pawelcel/EasyPDM-FreeCAD-Addon): ein EasyPDM-Arbeitsbereich, dessen Upload und Download — bis 0.9 FreeCAD-Makros — (`upload.py`: im Browser gewähltes Element, Upload mit STEP/PDF/Vorschau, Umbenennung nach dem Datensatz, Zeichnungsblatt; `download.py`: das Element mit seinem ganzen Komponentenbaum, geöffnet), dazu Anmelden (im Browser bestätigt), Abmelden, Sperre, Dokumentbereich und die Prüfung veralteter Komponenten; daher spricht dieses Dokument stellenweise noch vom „FreeCAD-Makro“. Sein `tools/build_templates.py` ist die einzige Quelle des Zeichnungsblatts und schreibt auch `EasyPDMSheetFormat.bas` in EasyPDM-SolidWorks-Addon. Auf FreeCAD 1.1 live getestet.
+- **SolidWorks** — im eigenen Repository, [pawelcel/EasyPDM-SolidWorks-Addon](https://github.com/pawelcel/EasyPDM-SolidWorks-Addon) (nach 0.9.0 aus `EasyPDM.SolidWorks/` ausgelagert): VBA-Makros `EasyPDMUpload.bas`/`EasyPDMDownload.bas`, auf SolidWorks 2024 und 2026 live getestet, `EasyPDMSheetFormat.bas` für das Zeichnungsblatt und ein .NET-Framework-COM-Add-in mit EasyPDM-Registerkarte, das die kompilierten Makros ausführt und einen eigenen Dokumentbereich, Sperren und die Prüfung veralteter Komponenten ergänzt.
+- **`EasyPDM.Inventor/`** — das Gegenstück für Autodesk Inventor (VBA-Makros `EasyPDMUpload.bas`/`EasyPDMDownload.bas`), aus den SolidWorks-Makros portiert; auf Inventor live getestet. Kein Zeichnungsblatt. Wird nicht weiterentwickelt, da keine Inventor-Lizenz zum Testen mehr vorhanden ist; bleibt mit der API des Servers lauffähig.
+- **SolidCraft** — im eigenen Repository, [pawelcel/EasyPDM-SolidCraft-Addon](https://github.com/pawelcel/EasyPDM-SolidCraft-Addon) (nach 0.9.0 aus `EasyPDM.SolidCraft/` und `EasyPDM.Companion/` ausgelagert): ein Plugin (Rust → WebAssembly-Komponente), dessen Menüeinträge nur Aufträge in einen Ausgangsordner schreiben, da SolidCraft-Plugins kein Netzwerk haben, und das Begleitprogramm auf dem CAD-Arbeitsplatz, das sie wie die Makros über die API dieses Servers erledigt.
 - **`Dockerfile`/`Dockerfile.postgres`/`docker-compose.yml`/`install-easypdm-docker.sh`**,
   **`install-easypdm-linux.sh`/`uninstall-easypdm-linux.sh`** und **`packaging/windows/`**
   (der `.exe`-Installer, Inno Setup) — drei Bereitstellungswege, ohne Backend/Frontend/
   Datenbank manuell einzeln zusammenzusetzen, siehe "Inbetriebnahme" unten.
-- **`.github/workflows/`** — sieben CI-Workflows, alle auch manuell ausführbar
+- **`.github/workflows/`** — acht CI-Workflows, alle auch manuell ausführbar
   (`workflow_dispatch`) oder über `gh workflow run <datei>`:
   - `build.yml` — bei jedem Push/PR: Backend-Build + Integrationstests
     (`EasyPDM.Api.Tests`, gegen einen `postgres`-Dienst in der CI) sowie
@@ -123,9 +112,15 @@ getestet auf: CachyOS, .NET 10, PostgreSQL 18.
     `APP_VERSION` (`version.ts`) tatsächlich mit dem Tag übereinstimmen (bricht sonst sofort
     ab), ruft dann `build-windows-installer.yml`/`build-linux-package.yml` als
     wiederverwendbare Workflows auf und erstellt einen **Entwurf** (draft) eines GitHub
-    Release mit beiden angehängten Artefakten und Versionshinweisen aus dem passenden
+    Release mit beiden Installern und den Inventor-Makros als Anhang (die Integrationen für
+    FreeCAD, SolidWorks und SolidCraft erscheinen in ihren eigenen Repositories) und
+    Versionshinweisen aus dem passenden
     `## [X.Y]`-Abschnitt der `CHANGELOG.md`. Veröffentlicht ihn bewusst nie automatisch —
     jemand muss den Entwurf noch prüfen und auf "Publish release" klicken.
+  - `reset-demo-db.yml` — täglich um 02:00 UTC (oder von Hand): leert die Datenbank der
+    öffentlichen Demo (Neon) und startet die Demo-App neu (Deploy Hook von Render), damit sie
+    das Konto `admin`/`admin` und das Beispielprojekt wie beim ersten Start anlegt. Braucht die
+    Repository-Secrets `RESET_PSQL_URL` und `RENDER_DEPLOY_HOOK_URL`.
 
 ### Datenmodell — Elemente und Struktur
 
@@ -186,17 +181,21 @@ beschädigt die Struktur des anderen Projekts nicht mehr.
 
 Ein Teil hat vier **Arten** (`properties.rodzaj`), jede mit einem anderen Satz von
 Feldern und einem anderen Symbol im Baum: **Gefertigt** (Material, Preis, Zusätzliche
-Informationen), **Zugekauft** (Hersteller, Serie/Typ, Untertyp, Bestellnummer 1/2, Masse, Preis,
+Informationen), **Zugekauft** (Hersteller, Serie/Typ, Untertyp, Bestellnummer 1/2, Preis,
 Zusätzliche Informationen), **Norm** (Material, Norm, Zusätzliche Informationen),
-**Kundenteil** (Kunde, Zusätzliche Informationen).
+**Kundenteil** (Kunde, Name 2, Zusätzliche Informationen). **Masse** (`properties.mass`) ist ein
+Feld darüber, gemeinsam für jede Art und für Baugruppen; die CAD-Integrationen füllen es beim
+Hochladen, und ein Wechsel der Art lässt es stehen.
 
 Eine Baugruppe hat drei eigene Arten im selben `properties.rodzaj`: **Wykonywane**
 (gefertigt), **Zakupowe** (zugekauft — Hersteller, Serie/Typ, Untertyp) und **Klienta** (vom
 Kunden — Kunde). Die Zeichenketten unterscheiden sich BEWUSST von denen des Teils ("Zakupowe"
 statt "Zakupowa"), denn dieser Wert dient zugleich als Schlüssel für das Nummernpräfix —
 die einzige gemeinsame Zeichenkette ist "Klienta", die sich auch das Präfix teilt. Über
-die Felder ihrer Art hinaus hat eine Baugruppe weiterhin den generischen
-Eigenschaften-Editor (Masse und beliebige eigene Schlüssel). Baugruppen aus früheren
+die Felder ihrer Art hinaus hat eine Baugruppe Masse und Zusätzliche Informationen, wie ein
+Teil. Der generische Schlüssel-Wert-Editor erscheint nur bei einer Baugruppe, die bereits
+eigene Schlüssel trägt (in einer früheren Version in diesen Editor eingegeben), damit sie
+nicht verborgen werden; dort lassen sie sich weiter bearbeiten oder löschen. Baugruppen aus früheren
 Versionen haben keine Art und zeigen einen Hinweis, eine auszuwählen.
 
 **Kunde** (`properties.client`, Tabelle `clients`) — für die Art Kundenteil, bei Teil
@@ -306,7 +305,7 @@ gelb (von jemand anderem), offen (freigegeben).
 
 Die Stückliste einer Baugruppe zeigt: Position (editierbar durch Eingabe einer
 Ganzzahl — muss innerhalb dieser Stückliste eindeutig sein — oder durch Ziehen der
-Zeile), Name, Menge, Material, Norm, Hersteller, Bestellnummer 1/2 (fehlende Felder als
+Zeile), Name, Menge, Material, Bearbeitung, Norm, Hersteller, Bestellnummer 1/2 (fehlende Felder als
 „-"), zusammen mit verschachtelten Elementen (Teile verschachtelter Baugruppen, Position in
 der Form `2.1`). CSV-Export in zwei Varianten: vollständig (jedes Vorkommen einzeln
 aufgeführt) und zusammengefasst (dieselbe Komponente mehrfach an verschiedenen Stellen
@@ -326,6 +325,8 @@ Teilbaum), mit Auswahl, welche Dateierweiterungen einbezogen werden sollen.
 
 Die festen Rollen gibt es in zwei Arten. `pdf`, `step` und `image` haben einen Platz: Eine neue Datei ersetzt die vorherige. `cad` und `drawing` sammeln sich an, damit frühere Revisionen bleiben — aber die Makros benennen Dateien `Datensatzname.REVISION.Endung`, also bedeutet derselbe Dateiname am selben Element dieselbe Revision, erneut gesendet, und diese Zeile wird ersetzt statt einer zweiten hinzugefügt (`ReplaceExistingRoleAttachmentAsync`). Die alte Datei wird nur gelöscht, wenn sie nicht der Pfad der neuen Zeile ist, denn `/register` kopiert bei gemeinsamem Speicher die neue Datei zuerst an dieselbe Stelle. Vorher fügte jedes erneute Senden eines Teils in Arbeit eine Zeile hinzu, und bei gemeinsamem Speicher zeigten alle auf eine Datei, sodass das Löschen einer davon sie den anderen entzog.
 
+Das FreeCAD-Add-on sendet die Datei immer per HTTP. Ein Pfad aus `GET /api/config` beweist nicht, dass Client und Server dieselbe Festplatte sehen: Bei FreeCAD unter Windows und dem Server in Docker legte `os.makedirs` ein lokales `C:\data\storage` an, die Kopie landete dort, und `/register` schlug fehl; existierte der Eintrag bereits, meldete ein erneutes Senden Erfolg, ohne etwas zu senden. Die Makros für SolidWorks und Inventor versuchen weiterhin zuerst `/register`, legen aber nur die letzte Ordnerebene an, sodass ein Speicherstamm, den es auf dem Client nicht gibt, sie zu HTTP führt. Das SolidWorks-Makro registriert eine gleichnamige Datei nach dem Überschreiben erneut, mit ihrem Versionsstempel (`contentVersion`, siehe `POST /api/items/cad-versions`), damit der Server die neue Datei erfasst; ein Server vor 0.7 lehnt das ab, und die Kopie bleibt dann, wie sie ist.
+
 Die Nummer eines Elements (`item_number`) stammt aus einer einzigen, globalen
 PostgreSQL-Sequenz — das Löschen eines Elements gibt seine Nummer NICHT automatisch
 frei (Standardverhalten von Sequenzen). Ein Administrator kann die Sequenz manuell auf
@@ -344,7 +345,7 @@ Vorsicht um ihrer selbst willen: Die CAD-Makros bauen aus dieser Nummer den Date
 somit auf der Festplatte und in `item_attachments` liegt, wo ihn nachträglich nichts mehr
 umschreibt. `ItemNumbering.Label` setzt die drei Teile an einer Stelle zusammen, und die API
 liefert das Ergebnis als `itemNumberLabel` neben `itemNumber`/`itemNumberPrefix` — dasselbe
-Muster wie `revisionLabel`, damit das Web-Frontend und die drei CAD-Makros es nie selbst
+Muster wie `revisionLabel`, damit das Web-Frontend und die CAD-Integrationen es nie selbst
 zusammensetzen (und nie voneinander abweichen).
 
 Die einzige Ausnahme ist ein früh bemerkter Fehler: Das Ändern der Art eines Teils/einer
@@ -356,6 +357,8 @@ eigenen Namen und blockieren nichts. Ist ein hervorgehobenes Feld belegt, LEHNT
 und das Element-Objekt führt `kindLocked`, damit die Oberfläche die Schaltflächen ausgrauen
 kann. Abgelehnt wird nur eine tatsächliche Änderung — dieselbe Art erneut zu senden geht
 durch. Die Nummer selbst ändert sich nie.
+
+Der Name des Elements folgt derselben Regel, denn er ist Teil des Datensatznamens und damit des Dateinamens: `C0005(Platte).A.sldprt`. `PATCH /name` lehnt eine tatsächliche Änderung ab, sobald ein fester Platz belegt ist, und das Element-Objekt führt `nameLocked`. Ausnahme ist ein Element, das ohne Namen im Datensatznamen eingefroren wurde (`item_number_with_name = false`, `C0005.A.sldprt`): Dort gelangt der Name nie in die Datei und bleibt daher bearbeitbar.
 
 Der vollständige Name eines Elements — sein **Datensatzname**, einmal von
 `ItemNumbering.RecordName` zusammengesetzt und als `recordName` ausgeliefert — lautet
@@ -387,7 +390,9 @@ oder keine schlichte Zahl ist, wird protokolliert und übersprungen — sie wird
 Ziffern und einen Dezimalpunkt normalisiert, da sie mit Einheit und landesüblichem
 Dezimalkomma eintreffen kann.
 
-FreeCAD speichert keine der beiden, daher berechnet sein Makro beide beim Hochladen und sendet sie direkt an `PATCH /properties`, ohne Dokumenteigenschaft dazwischen (`part_material_and_mass`). Es betrachtet nur die endgültigen Körper des Teils — sichtbare `Part::Feature`-Objekte, die kein anderes `Part::Feature` verbraucht und die ein Volumen haben —, Skizzen, Zwischenfeatures und verborgene Hilfskörper zählen also nicht. Das Material wird nur gesendet, wenn alle diese Körper dasselbe haben und es nicht FreeCADs „Default“ ist; die Masse (Volumen × Dichte) nur, wenn jeder Körper ein Material mit Dichte hat, denn eine Teilsumme wäre eine plausibel aussehende falsche Zahl. Eine sehr kleine Masse wird in normalen Dezimalstellen geschrieben, nicht als `1.58e-05`. Baugruppen werden übersprungen, wie bei den anderen beiden.
+FreeCAD speichert keine der beiden, daher berechnet sein Add-on beide beim Hochladen und sendet sie direkt an `PATCH /properties`, ohne Dokumenteigenschaft dazwischen (`part_material_and_mass`). Es betrachtet nur die endgültigen Körper des Teils — sichtbare `Part::Feature`-Objekte, die kein anderes `Part::Feature` verbraucht und die ein Volumen haben —, Skizzen, Zwischenfeatures und verborgene Hilfskörper zählen also nicht. Das Material wird nur gesendet, wenn alle diese Körper dasselbe haben und es nicht FreeCADs „Default“ ist; die Masse (Volumen × Dichte) nur, wenn jeder Körper ein Material mit Dichte hat, denn eine Teilsumme wäre eine plausibel aussehende falsche Zahl. Eine sehr kleine Masse wird in normalen Dezimalstellen geschrieben, nicht als `1.58e-05`. Baugruppen werden übersprungen, wie bei den anderen beiden.
+
+FreeCAD zeigt auch Namen innerhalb der Datei, ein umbenannter Dateiname allein genügt also nicht: Das Einfügen einer Komponente listet Objektbeschriftungen, und der Baugruppenbaum listet die Beschriftungen seiner Links, die beim Einfügen vom Objekt kopiert wurden („Body“, dann „Body001“). Daher gibt `_label_main_object` dem einzigen endgültigen Körper eines Teils oder dem äußersten `App::Part`, in dem er steckt, den Datensatznamen ohne Revision, und `_label_links` gibt den Links einer Baugruppe die Datensatznamen ihrer Komponenten. Ein verlinktes Dokument gilt als PDM-Datei, wenn seine Beschriftung dem Dateinamen entspricht und die Revision enthält, denn dieses Paar setzt das Makro selbst, der Server wird also nicht gebraucht. Eine Beschriftung, die bereits der Datensatzname ist oder dieser Name mit FreeCADs numerischem Suffix für ein weiteres Exemplar, bleibt. Ins PDM gelangt die Datei von der Platte, daher speichert `_save_local_as_pdm_name` auch dann, wenn sich der Pfad nicht ändert; sonst ging eine erneut gesendete Baugruppe mit ihren alten Beschriftungen hoch.
 
 Noch davor übergibt das Makro beim Öffnen des Browsers zum Anlegen eines neuen Elements das
 Material des Dokuments im Deep-Link (`&material=`), direkt aus der CAD-API gelesen und nicht
@@ -416,6 +421,69 @@ ein mit CAD-Material angelegtes Element einen Namen, den der Katalog bis zum Abs
 Hochladens nicht kannte. Die Makros lesen das Material aus dem Dokument statt aus einer
 Liste; ohne dies trüge das Element ein Material, das sich weder erneut auswählen noch als
 Filter nutzen ließe. Angelegt wird nur der Name; Gruppe und Untergruppe bleiben leer.
+
+**Bearbeitungen** (`processes`, Migrationen 061 und 062, Menü „Bearbeitung“) sind ein Katalog nach dem Vorbild der Materialien: Name und optionale Beschreibung in jeder Dokumentationssprache (siehe unten) sowie `for_parts`/`for_assemblies`, von denen mindestens eines wahr ist. Namen sind nicht eindeutig (062 hat den Index auf `lower(name)` aus 061 entfernt): „Härten“ bis 50 HRC und „Härten“ induktiv sind ein Verfahren mit zwei Spezifikationen, unterschieden durch die Beschreibung. Ein gefertigtes Teil („Wykonywana“) oder eine gefertigte Baugruppe („Wykonywane“) speichert die Auswahl daher in `properties.processes` als Objekte `{id, name, description}`: Die ID unterscheidet die Varianten, und die kopierten Name und Beschreibung halten ein freigegebenes Element bei der Spezifikation, mit der es freigegeben wurde, wenn der Katalogeintrag geändert oder gelöscht wird. Eine bereits gewählte Bearbeitung behält ihre Kopie; eine neu gewählte übernimmt den aktuellen Text des Katalogs. Einträge, deren ID nicht mehr im Katalog steht, bleiben sichtbar, damit man sie abwählen kann, und eine bloße Zeichenkette (das Format vor den Varianten) wird als Name gelesen. Ein Wechsel weg von „gefertigt“ leert die Liste mit den übrigen Feldern dieser Art. Die Auswahl ist eine Mehrfach-Combobox, die sich per Klick öffnet und nach Name und Beschreibung filtert; die gewählten Einträge stehen nicht als Chips im Feld, sondern in normaler Schriftgröße darunter, jeweils mit einem × (Escape, das im Mehrfachmodus von Base UI die Auswahl leert, wird ignoriert). Die Katalogansicht filtert nach Text und Geltungsbereich. Das Namensfeld im Hinzufügen-Dialog schlägt vorhandene Bearbeitungen vor und weist darauf hin, dass ein Name schon vorkommt, ohne eine neue Variante zu verhindern. Die Stückliste zeigt die Bearbeitungen als Spalte nach dem Material, und beide CSV-Exporte führen sie als letzte Spalte als `Name (Beschreibung)`, kommagetrennt, damit die vorhandenen Spalten ihre Position behalten. Das Leeren der Datenbank in den Einstellungen führt den Katalog als eigene Kategorie.
+
+**Dokumentationssprachen** (`project_languages`, Migration 063, Einstellungen → Sprache)
+sind unabhängig von der im Browser gespeicherten Oberflächensprache. Ein Kürzel besteht
+aus 1–3 Buchstaben A–Z — ein CHECK sichert es ab, und die API wandelt Eingaben in
+Großbuchstaben um —, weil es in Feld- und Spaltennamen landen wird; Namen sind unabhängig
+von der Groß-/Kleinschreibung eindeutig. Genau eine Zeile ist `is_default`: Ein partieller
+eindeutiger Index verhindert zwei, der Wechsel läuft in einer Transaktion, und die
+Standardsprache lässt sich nicht löschen. Die Liste startet mit English (Standard) und
+Polish.
+
+Ein Projekt (Migration 064) hat `main_language_id` mit einem Standardwert über
+`default_project_language_id()`, sodass jedes INSERT ihn erhält, auch das Beispielprojekt.
+Es ist ein Schnappschuss: Eine spätere Änderung der Standardsprache verschiebt bestehende
+Projekte nicht. `multilingual` mit `project_language_links` führt die Sprachen eines
+mehrsprachigen Projekts, immer einschließlich der Hauptsprache (die API ergänzt sie); ein
+einsprachiges Projekt hat eine leere Liste. Gespeichert werden sie über ein eigenes `PATCH
+/api/projects/{id}/languages`, aus demselben Grund wie `/closed`. Eine in einem Projekt
+verwendete Sprache lässt sich nicht löschen (`ON DELETE RESTRICT`, von PostgreSQL als
+23001 gemeldet und auf 409 abgebildet).
+
+Namen und Beschreibungen von Bearbeitungen liegen in `process_texts`, eine Zeile pro
+Sprache. Migration 065 hat die alten `processes.name`/`description` in die damalige
+Standardsprache verschoben und die Spalten entfernt; da 061 und 062 `processes.name`
+voraussetzen, markiert `db/schema.sql` sie zusammen mit 065 als angewendet, damit eine
+Neuinstallation sie nicht gegen ein Schema ohne diese Spalte ausführt. Der Katalog zeigt
+den Text in der Standardsprache oder den einer anderen Sprache, wobei `languageId` angibt,
+welcher; der Hinzufügen-/Bearbeiten-Dialog schreibt die Standardsprache, und `PUT
+/api/processes/{id}/texts` ersetzt alle Sprachen auf einmal. Eine Sprache, in der eine
+Bearbeitung ihren einzigen Namen hat, lässt sich nicht löschen. Eine gewählte Bearbeitung
+kopiert auch `texts` in ihren Eintrag in `properties.processes`, sodass Elementbereich,
+Stückliste und CSV-Exporte sie in der Hauptsprache des Projekts zeigen, in dem das Element
+betrachtet wird (für CSV das Projekt des Elements, von dem die Stückliste ausgeht), unter
+Wahrung der Schnappschuss-Regel; das Frontend reicht diese Sprache über einen kleinen
+Kontext weiter, den Elementbereich und Hinzufügen-Dialog setzen.
+
+Der Name eines Elements steht in der Hauptsprache seines Projekts; Übersetzungen kommen in
+`properties.nameTexts` (`{languageId, name}`) und folgen damit den üblichen Regeln für
+Eigenschaften. `GET /api/item-names?languageId=&itemType=` sammelt die Namen aller Teile
+oder Baugruppen in allen Sprachen und liefert die in der angefragten Sprache, mit den
+übrigen als Übersetzungen; der Hinzufügen-Dialog schlägt sie vor und übernimmt die
+Übersetzungen, wenn der eingegebene Name einem Vorschlag genau entspricht.
+
+**Beschriftungen in Dokumenten** (`document_labels`, Migration 069, Einstellungen →
+Sprache) enthalten den Text, den das Programm in erzeugte Dokumente einsetzt — vorerst die
+CSV-Überschriften der Stückliste, später die Felder des Zeichnungsschriftfelds. Eine Zeile
+gibt es nur für eine vom Administrator geänderte Beschriftung; sonst greift
+`DocumentLabels` auf den eingebauten Text für das Sprachkürzel (PL/EN/DE) und dann auf
+Englisch zurück, da Dokumentationssprachen unter beliebigen Kürzeln angelegt werden. Ein
+leerer Text oder einer gleich dem eingebauten löscht die Zeile, sodass die Beschriftung
+weiter dem eingebauten folgt.
+
+Die Kindliste einer Baugruppe gehört zu dem, was freigegeben wird: `POST/DELETE
+.../children`, die Positions- und Reihenfolge-Endpunkte und das Anlegen eines Elements mit
+`parentId` lehnen einen Elternteil außerhalb von `w_pracy` ab
+(`StructureEndpoints.StructureLocked`). Es zählt nur der Status des Elternteils, sodass
+ein freigegebenes Element weiterhin Komponente einer Baugruppe in Bearbeitung werden kann.
+`GET /api/items` nimmt ein optionales `limit` (die Ansicht der gesamten Datenbank sendet
+500) und setzt `X-Truncated: true`, wenn mehr passten; ohne ist die Liste vollständig, wie
+Makros und Auswahllisten es erwarten. Migration 070 ergänzt `texts` aus dem Katalog bei
+Bearbeitungen von Elementen in `w_pracy`, die sie noch nicht hatten; der Elementbereich
+bietet eine manuelle Aktualisierung aus dem Katalog für abweichende Einträge.
 
 ### Mehrere Elemente im Baum auswählen
 
@@ -482,11 +550,15 @@ Eine Anfrage richtet sich an **einen Lauf des Makros**, nicht an das Konto. Das 
 
 Daraus folgt auch, warum die **erste** Komponente eines Laufs weiterhin einen Tab öffnet: Dieses Öffnen ist der Weg, auf dem ein Tab auf diesem Rechner die Lauf-Kennung erfährt, und solange keiner sie kennt, hat das Makro niemanden, dem es eine Anfrage übergeben könnte. Dieses erste Öffnen zeigt kein Meldungsfenster mehr, denn der erste Browseraufruf eines Laufs holt den Fokus von selbst — die oben genannte Windows-Regel greift erst ab dem zweiten. Ein normaler Lauf ist damit ein Tab und kein Klick, statt ein Tab und ein Klick pro Komponente.
 
+Das Hauptdokument, das zuletzt gesendet wird, nimmt denselben Weg, ohne das Flag `component`, sodass sein Formular die Projekt- und Elternauswahl behält. Früher baute es jedes Mal einen Deep Link, wodurch jedes Hochladen einer Baugruppe mit einem zweiten Tab nur für dieses eine Formular endete. Ein einzelnes Teil hat noch keinen Tab seines Laufs und öffnet daher wie bisher einen. Die Auswahlliste in diesem Fenster wird, wie beim Herunterladen, in `PendingTicketBanner` nach höchster Nummer sortiert; `GET /api/items` liefert für die Ansichten, die darauf bauen, weiterhin die Reihenfolge nach Namen.
+
 Hat ein Tab die Anfrage angenommen, gibt das Makro den Fokus mit `AppActivate "EasyPDM"` zurück. Das CAD-Programm kommt zwischenzeitlich nicht ohne Grund nach vorn — für die vorherige Komponente hat es die Datei gespeichert, das STEP exportiert und das Grafikfenster für den Schnappschuss neu gezeichnet —, gebraucht wird jetzt aber das Formular. Es funktioniert, weil Windows der Anwendung, die den Fokus *gerade* hat, erlaubt, ihn abzugeben: dieselbe Regel, die die Klicks erzwang, in die andere Richtung genutzt. Verglichen wird der Anfang des Fenstertitels, sitzt EasyPDM also in einem Hintergrund-Tab, geschieht nichts; ein Fehler wird verschluckt, denn das ist Bequemlichkeit und nicht Teil des Uploads. In FreeCAD lag es umgekehrt: Es musste gar nichts nach vorn geholt werden, denn der Tab kommt von selbst nach vorn, sobald er die Anfrage annimmt — den Fokus nahm ihm erst das eigene Wartefenster des Makros, kurz darauf erzeugt, da Qt ein neues Fenster beim Erzeugen aktiviert. `WA_ShowWithoutActivating` hat das nicht verhindert: Unter Wayland entscheidet der Compositor, nicht die Anwendung, ob ein neues Fenster den Fokus bekommt. Das Fenster ist daher weg — FreeCAD wartet so, wie die Makros für SolidWorks und Inventor schon immer gewartet haben: mit einer Meldung in der Statusleiste, während `processEvents` die Oberfläche am Leben hält. Der Versuch über `wmctrl`/`xdotool` bleibt als Rückfall nur für X11.
 
 Dieselbe Regel erklärt, warum schon das *erste* Öffnen den Browser nicht nach vorn holte. Unter Wayland bekommt ein gestartetes Programm den Fokus nur, wenn der Startende ihm ein xdg-activation-Token übergibt, und Pythons `webbrowser.open` ruft einfach `xdg-open` ohne eines auf. FreeCAD öffnet Adressen jetzt über `QDesktopServices.openUrl` (`open_in_browser`), das seit Qt 6.6 im Namen von FreeCAD ein Token beim Compositor anfordert und weiterreicht — gültig in diesem Moment, weil der Benutzer gerade das Makro gestartet hat und FreeCAD den Fokus hat. `webbrowser.open` bleibt als Rückfall.
 
 Das Token hilft allerdings nur einem Browser, der *gestartet* wird. Ein laufender bekommt die Adresse von einem kurzlebigen Hilfsprozess, und ob er das Token dann nutzt, liegt am Browser — in der Praxis kam ein geschlossener Browser nach vorn, ein offener nicht. Unter Linux bittet das Makro nach dem Öffnen einer Karte daher auch direkt den Compositor: `_raise_via_kwin` schreibt ein kleines KWin-Skript, lädt es über DBus (`org.kde.KWin /Scripting`), führt es aus und entlädt es — derselbe Weg wie bei `kdotool`, den Wayland erlaubt, weil der Compositor selbst das Fenster aktiviert. Es versucht das bei den ersten drei Abfragen, weil die Seite einen Moment zum Laden und Setzen ihres Titels braucht, und nicht öfter, um niemandem den Fokus zu entreißen, der bewusst zu FreeCAD zurückgekehrt ist. Erkannt wird das Fenster am vollständigen `<title>` der Anwendung am Anfang seines Titels: Ein Abgleich nur auf „EasyPDM“ schied nach einer Sonde in einer echten Sitzung aus, in der stattdessen ein Shotcut-Projekt namens `EasyPDM2.mlt` nach vorn gekommen wäre. Außerhalb von KDE bleibt `wmctrl`/`xdotool` (X11), und unter Windows läuft nichts davon.
+
+Derselbe Weg über KWin funktioniert im Download des Add-ons in umgekehrter Richtung. Seine Zusammenfassung öffnet sich direkt nach der Auswahl des Elements im Browser und blieb als Fenster ohne Elternfenster dahinter verborgen. `_show_on_top` bittet KWin zuerst, das FreeCAD-Fenster zu aktivieren, gefunden über die Prozess-ID und bei einem FreeCAD in einer Sandbox, dessen PID KWin nicht sieht, über die Fensterklasse, und öffnet dann die Meldung mit dem Hauptfenster als Elternfenster.
 
 Deshalb kann die Anwendung den Menschen auch selbst zurückrufen: Wird eine Anfrage angenommen und hat der Tab keinen Fokus, zeigt sie eine System-Benachrichtigung, deren Klick zu ihm wechselt. Ein Klick ist der einzige Mechanismus, den kein Fenstersystem verweigert, denn der Wechsel geht vom Menschen aus. Um Erlaubnis wird einmal gebeten, aus einer Schaltfläche im Dialog des Makros heraus — Browser lehnen eine Anfrage ohne frische Benutzeraktion ab —, und ein fokussierter Tab zeigt nichts, denn dann gibt es nichts zurückzurufen.
 
@@ -535,9 +607,15 @@ Ein Fenster bleibt mit Absicht: Komponenten, die bereits mit einem PDM-Element v
 
 ### Anmeldung, Rollen und Projektzugriff
 
-Jede Anfrage an `/api/*` (außer `/api/auth/login`) erfordert eine Anmeldung — eine
-Sitzung ist ein zufälliges Token in einem httpOnly-Cookie (`pdm_session`, 30 Tage
-gültig), gespeichert in der Tabelle `sessions`. Passwörter werden als PBKDF2 gespeichert
+Jede Anfrage an `/api/*` erfordert eine Anmeldung, außer den Wegen hinein: `/api/auth/login`,
+`/api/auth/macro-login`, `/api/auth/browser-login` und die beiden anonymen Schritte der
+Browser-Anmeldung, `/api/auth/device/start` und `/api/auth/device/token`
+(`DeviceLoginEndpoints.IsAnonymous`). Eine Browser-Sitzung ist ein zufälliges Token in einem
+httpOnly-Cookie (`pdm_session`, 30 Tage gültig); die Tabelle `sessions` speichert nur dessen
+SHA-256, sodass das Lesen der Tabelle keine gültige Sitzung liefert. CAD-Programme erhalten
+stattdessen ein **Makro-Token** (`macro_tokens`, ebenfalls als Hash, ein Jahr gültig), aus der
+Passwort- oder der Browser-Anmeldung, im selben Cookie gesendet; jedes steht mit seinem Programm
+unter Einstellungen → Benutzer und kann dort widerrufen werden. Passwörter werden als PBKDF2 gespeichert
 (eigene Implementierung in `PasswordHasher.cs`, nur `System.Security.Cryptography` —
 ohne zusätzliche NuGet-Pakete).
 
@@ -551,6 +629,39 @@ kann weder gelöscht noch degradiert werden). Die Einstellungen für Sprache und
 Erscheinungsbild stehen jedem zur Verfügung; Benutzer, Dateispeicher und Protokolle nur
 dem Administrator.
 
+`system_state.release_admin_only` (Einstellungen → Benutzer, standardmäßig aus) beschränkt den Übergang zu „freigegeben“ auf Administratoren. Durchgesetzt wird das von `PATCH /status`, nicht nur von der Oberfläche, denn auch die CAD-Makros ändern den Status; das Mitziehen der Komponenten einer Baugruppe läuft über dieselbe Anfrage, eine Ablehnung für die Baugruppe hält sie also ebenfalls auf. `GET /api/settings/release-policy` darf jeder Angemeldete lesen, damit die Statusschaltflächen „Freigegeben“ mit einer Erklärung ausgrauen können, statt beim Klick zu scheitern; nur `PATCH` ist dem Administrator vorbehalten. Bereits freigegebene Elemente bleiben unberührt.
+
+**Personen im Zeichnungs-PDF** (`DrawingStamp.cs`). „Gezeichnet“ ist, wer die aktuelle Revision zur Prüfung sendet, „freigegeben“, wer sie freigibt (`TitleBlockEndpoints.SignaturesAsync`, dieselben Daten, die die Makros bekommen): Für eine Zeichnung steht ein, wer sie fertiggestellt und weitergegeben hat. Beides ist beim Export der Zeichnung unbekannt, und ein freigegebenes Element lässt sich nicht erneut hochladen, also lassen die Upload-Makros GEZEICHNET leer und der Server füllt beide Felder: Wenn `PATCH /status` ein Element (und mitgezogene Komponenten) auf `sprawdzany` oder `wydany` setzt, schreibt er die ihm bekannten Namen und Daten in den neuesten `pdf`-Anhang des Elements, in die Felder des EasyPDM-Schriftfelds, in der in die Anwendung eingebetteten Schrift osifont (PDFsharp, keine Systemschriften nötig). Was die Felder zeigten, wird zuerst weiß übermalt, sodass eine zweite Prüfung oder der Wert eines älteren Makros ersetzt und nicht überdruckt wird. Berührt wird nur ein PDF, das die Makros als aus einem EasyPDM-Blatt exportiert markiert haben: `item_attachments.sheet_layout` (`easypdm-A3` / `-A2` / `-A1`, Migration 080), gesendet als Formularfeld `sheetLayout` neben `role=pdf` und für jede andere Rolle oder jeden anderen Wert ignoriert; die Markierung wird nach dem Freigabestempel entfernt, sodass eine freigegebene Datei nie erneut gestempelt wird. Jede Seite dieses Formats wird gestempelt (ein Schriftfeld pro Blatt); eine gedrehte Seite oder eine anderer Größe bleibt unverändert. Die gestempelte Datei **ersetzt** das Original (keine ungestempelte Kopie), `file_size` / `file_hash` folgen ihr. Das läuft nach dem Festschreiben der Statusänderung und nach bestem Bemühen: Ein PDF, das sich nicht stempeln lässt, wird protokolliert und bleibt, wie es ist, die Statusänderung gilt. Die CAD-Datei selbst ändert sich nicht — in FreeCAD füllt der Download des Add-ons das Blatt weiterhin beim Öffnen.
+
+`users.first_name`/`last_name` (Migration 066) sind für das Zeichnungsschriftfeld vom
+`display_name` getrennt. `POST /api/users` verlangt sie; Konten von vor 066 und der
+Standard-`admin` haben NULL, bis sie ergänzt werden, und ein leerer Wert wird abgelehnt,
+statt einen Namen zu löschen.
+
+`system_state.catalogs_admin_only` (Einstellungen → Benutzer, standardmäßig aus)
+beschränkt Änderungen an den Katalogen auf Administratoren. Eine Middleware in
+`Program.cs` weist jede Nicht-GET-Anfrage unter `/api/materials`, `/api/processes`,
+`/api/manufacturers` und `/api/clients` von gewöhnlichen Benutzern ab (`CatalogPolicy`),
+sodass ein neuer Endpunkt unter diesen Pfaden geschützt ist, ohne dass jemand an eine
+Prüfung denken muss; `StartsWithSegments` vergleicht ganze Segmente, wodurch
+`/api/client-verifications` nicht darunter fällt. Das Beschreiben von Elementen bleibt
+unberührt — ein Element speichert Material und Bearbeitungen selbst. `GET
+/api/settings/catalog-policy` darf jeder lesen, damit die Katalogansichten ihre
+Bearbeitungselemente ausblenden können.
+
+CAD-Makros melden sich über `POST /api/auth/macro-login` an (`macro_tokens`, Migration
+071): ein zufälliges Token `pdmm_…`, in der Datenbank nur als SHA-256-Hash, ein Jahr
+gültig, unter Einstellungen → Benutzer aufgelistet und widerrufbar und bei einer
+Passwortänderung gelöscht. Die Antwort hat dieselbe Form wie `/auth/login`, und das Token
+reist im selben Cookie `pdm_session`, sodass die Makros nur ihre Anmelde-URL geändert
+haben (mit Rückfall auf `/auth/login` bei 404 auf älteren Servern); die Middleware
+akzeptiert eine Sitzung oder ein Makro-Token. `/auth/logout` widerruft auch ein
+Makro-Token. Ein für ein Makro-Token ausgestelltes Browser-Brücken-Ticket lässt
+`/auth/browser-login` eine eigene Browsersitzung anlegen, sodass das Makro-Token nie im
+Browser landet.
+
+**Geräteanmeldung** (`DeviceLoginEndpoints.cs`) meldet ein Programm an, ohne dass es je das Passwort sieht: Das Programm ruft `POST /api/auth/device/start` (ohne Anmeldung) auf und erhält einen geheimen 256-Bit-Gerätecode und einen kurzen Benutzercode (`ABCD-EFGH`, ohne 0/O/1/I) und öffnet den Browser auf `/?deviceLogin=<Benutzercode>`. Die Web-App zeigt, welches Programm fragt, und den Code (der Dialog übersteht den Anmeldebildschirm wie die Makro-Tickets), und **Erlauben** stellt über dasselbe `AuthEndpoints.IssueMacroTokenAsync` wie `macro-login` ein gewöhnliches Makro-Token für die angemeldete Person aus. Das Programm fragt `POST /api/auth/device/token` ab und erhält das Token einmal (202 solange offen, 403 nach Ablehnung, 410 nach Ablauf oder Abholung). Anfragen leben zehn Minuten im Speicher, höchstens 500 gleichzeitig, da der Start keine Anmeldung braucht; nur `start` und `token` sind von der Anmelde-Middleware ausgenommen. So meldet sich jede CAD-Integration an: das FreeCAD-Add-on, die SolidWorks- und Inventor-Makros (`LoginInBrowser`, das auch das SolidWorks-Add-in ausführt) und das SolidCraft-Begleitprogramm.
+
 Wenn die Tabelle `users` beim Start der API leer ist, legt sie selbst ein Standardkonto
 **`admin` / `admin`** an (siehe Konsole beim ersten Start) — ändern Sie dieses Passwort
 sofort nach der Anmeldung (`PATCH /api/auth/password`, oder über die Web-Anwendung).
@@ -558,10 +669,12 @@ sofort nach der Anmeldung (`PATCH /api/auth/password`, oder über die Web-Anwend
 ### Benachrichtigungen
 
 Benachrichtigungen (Tabellen `notifications`/`notification_preferences`) sind an einen
-bestimmten Benutzer adressiert und werden für zehn Ereignistypen ausgelöst: ein eigenes
+bestimmten Benutzer adressiert und werden für dreizehn Ereignistypen ausgelöst: ein eigenes
 Element geht in Prüfung/wird freigegeben/auf "In Bearbeitung" zurückgesetzt
 (`status_review`/`status_released`/`status_regressed`), eine neue Revision
-(`new_revision`), Zuweisung zu oder Entfernung aus einem Projekt
+(`new_revision`), ein Ergebnis der Kundenprüfung an einem von Ihnen erstellten Element
+(`client_verification_needs_work`/`client_verification_verified`), der Bericht eines beendeten
+CAD-Uploads oder -Downloads (`cad_transfer_finished`), Zuweisung zu oder Entfernung aus einem Projekt
 (`project_assigned`/`project_unassigned`), Löschung eines zugewiesenen Projekts
 (`project_deleted`), Änderung Ihres Passworts durch einen Administrator
 (`password_changed`), wenig Speicherplatz auf dem Speicher (`low_disk_space`, nur
@@ -575,19 +688,48 @@ gelesen markiert oder gelöscht werden (`DELETE /api/notifications/{id}`).
 
 ### API-Endpunkte
 
+Vom Server zurückgegebene Fehlermeldungen (der Textinhalt von 400/403/404/409-Antworten)
+und die Serverprotokolle sind auf Englisch, unabhängig von der Oberflächensprache. Die
+Webanwendung zeigt ihren eigenen übersetzten Text, wo sie einen Fall erkennt (z. B. 409
+bei einem doppelten Namen), sonst die Meldung des Servers; die CAD-Makros zeigen die
+Meldung des Servers unverändert.
+
 | Methode | Pfad | Was es tut |
 |---|---|---|
-| POST | `/api/auth/login` \| `/logout` | Anmeldung / Abmeldung — Login ist der einzige Endpunkt ohne erforderliche Sitzung |
+| POST | `/api/auth/login` \| `/logout` | Anmeldung / Abmeldung — die Anmeldung braucht, wie die anderen Wege hinein (`macro-login`, `browser-login`, `device/start`, `device/token`), keine Sitzung |
 | GET/PATCH | `/api/auth/me` \| `/password` | Daten des angemeldeten Benutzers / Änderung des EIGENEN Passworts |
 | POST | `/api/auth/browser-bridge-ticket` | stellt ein einmaliges, kurzlebiges Anmelde-Ticket für die eigene Sitzung des Aufrufers aus |
 | GET | `/api/auth/browser-login` | tauscht ein Anmelde-Ticket (nicht das rohe Sitzungstoken) gegen ein Browser-Cookie, für CAD-Makros (öffnet den Browser bereits angemeldet) |
+| POST | `/api/auth/macro-login` | Anmeldung eines CAD-Makros — eigenes, widerrufbares Makro-Token in derselben Antwortform wie `/auth/login` |
+| POST | `/api/auth/device/start` \| `/api/auth/device/token` | Geräteanmeldung, ohne Sitzung: Anfrage starten (Gerätecode + Benutzercode), dann nach der Freigabe das Makro-Token abholen |
+| GET / POST | `/api/auth/device/{userCode}` \| `/approve` \| `/deny` | Browserseite der Geräteanmeldung: welches Programm fragt, erlauben (stellt ihm ein Makro-Token des angemeldeten Benutzers aus), ablehnen |
+| GET/DELETE | `/api/macro-tokens[/{id}]` | Tokens angemeldeter Makros — der Administrator sieht und widerruft alle, ein Benutzer nur seine eigenen |
 | GET/POST/PATCH/DELETE | `/api/users[/{id}]` | Kontenverwaltung — **nur Administrator** |
 | GET/POST/PATCH/DELETE | `/api/projects[/{id}]` | Liste/Erstellung/Bearbeitung/Löschung eines Projekts (Schreiben — nur Administrator; Liste nach Zugriff gefiltert) |
+| PATCH | `/api/projects/{id}/closed` | Projekt schließen / wieder öffnen (eigener Endpunkt, damit er nicht mit dem Speichern des Projektformulars konkurriert) |
+| GET/POST | `/api/projects/{projectId}/attachments` | die Auftragsdokumente des Projekts: Angebot, Auftragsbestätigung (je mehrere Dateien) und Sonstiges |
+| GET/POST | `/api/projects/{projectId}/contacts` | Personen auf Kundenseite des Projekts mit ihren Rollen; aus den Kontakten des Kunden und der Name 2 des Projekts (POST: Administrator) |
+| PATCH/DELETE | `/api/projects/{projectId}/contacts/{id}` | Rolle eines Eintrags ändern (einer Zeile: eine Person kann mehrmals mit verschiedenen Rollen im Projekt sein) / ihn entfernen (Administrator); ein Wechsel von Kunde oder Name 2 des Projekts entfernt Personen, die nicht mehr dazugehören |
+| GET | `/api/projects/{projectId}/team` | die Unternehmensseite eines Projekts: Leitung, Beteiligte mit Rollen und wählbare Benutzer (mit Projektzugriff oder Administratoren) |
+| PUT | `/api/projects/{projectId}/lead-user` | Projektleitung im Unternehmen setzen / löschen (Administrator) |
+| POST/PATCH/DELETE | `/api/projects/{projectId}/team[/{id}]` | Person mit Rolle hinzufügen / Rolle eines Eintrags ändern / entfernen (Administrator); wer den Projektzugriff verliert, verlässt Team und Baugruppen |
+| GET/POST | `/api/items/{itemId}/assignees` | wer an einer Baugruppe arbeitet, aus dem Projektteam oder seiner Leitung; `canEdit` nur für die Projektleitung, die zuweist; die zugewiesene Person erhält eine Benachrichtigung `assembly_assigned` (Migration 085) |
+| PUT/DELETE | `/api/items/{itemId}/assignees/{userId}[/lead]` | Person zur Leitung der Baugruppe machen (eine zur Zeit) / abziehen |
+| GET | `/api/my-work` | „Meine Arbeit“: Projekte, an denen der Aufrufer beteiligt ist, seine Baugruppen (in geleiteten Projekten alle mit zugewiesenen Personen) und Fortschrittseinträge, mit `canDelete` / `canReport` |
+| POST | `/api/items/{itemId}/progress` | Fortschrittseintrag hinzufügen (Text, Prozent) — durch eine der Baugruppe zugewiesene Person |
+| DELETE | `/api/progress/{id}` | den letzten Eintrag des Autors, innerhalb von `progress_delete_minutes` und vor der Prüfung |
+| PUT | `/api/progress/{id}/review` | die Projektleitung nimmt einen Eintrag an oder fügt Anmerkungen hinzu (Kommentar nötig); der Autor erhält `progress_reviewed` |
+| GET/PATCH | `/api/settings/progress-policy` | Minuten, in denen ein Autor seinen letzten Eintrag löschen kann (PATCH: Administrator; Migration 086) |
+| GET/DELETE | `/api/project-attachments/{id}/download`, `/api/project-attachments/{id}` | eines davon herunterladen / löschen |
+| GET | `/api/projects/{projectId}/client-verifications` | Übersicht der Kundenprüfung im Projekt (Nacharbeit / in Arbeit / geprüft) |
+| GET/POST | `/api/projects/{projectId}/items/{itemId}/client-verifications` | Prüfverlauf eines Elements in diesem Projekt / Eintrag hinzufügen (Ergebnis, Kommentar, Anhänge) |
+| GET/DELETE | `/api/client-verification-attachments/{id}/download`, `/api/client-verifications/{id}` | Anhang eines Eintrags herunterladen / Eintrag löschen — nur Administrator |
 | GET/POST/DELETE | `/api/project-users`, `/api/projects/{projectId}/users/{userId}` | Verwaltung von Benutzer-Projekt-Zuweisungen — **nur Administrator** |
-| GET | `/api/items?search=&tag=&projectId=` | gefilterte Elementliste (nach Projektzugriff gefiltert) |
+| GET | `/api/items?search=&tag=&tag=&projectId=` | gefilterte Elementliste (nach Projektzugriff gefiltert); `tag` darf sich wiederholen, ein Element muss alle tragen |
 | GET | `/api/items/{id}` | Elementdetails |
 | GET | `/api/items/by-number/{itemNumber}` | Elementdetails nach Elementnummer statt Guid — verwendet vom SolidWorks-Makro, um eine Zeichnung (.SLDDRW) dem Teil/der Baugruppe zuzuordnen, die sie dokumentiert |
 | POST | `/api/projects/{projectId}/nodes` | erstellt Ordner/Teil/Baugruppe/Datei ohne Upload (optional mit Ticket für ein CAD-Makro) |
+| POST | `/api/nodes` | dasselbe ohne Projekt — ein Element nur über „Gesamte Datenbank“ erreichbar, oder eine Baugruppenkomponente aus CAD, per `parentId` an ihr Elternteil gehängt |
 | POST | `/api/projects/{projectId}/items` | **multipart/form-data**: Datei-Upload (optional `parentId`) |
 | GET | `/api/items/{id}/file` | Download der hochgeladenen Datei |
 | POST | `/api/items/{id}/duplicate` | dupliziert ein Teil/eine Baugruppe (neue Nummer, Status, Eigentümer) |
@@ -596,6 +738,8 @@ gelesen markiert oder gelöscht werden (`DELETE /api/notifications/{id}`).
 | POST | `/api/items/{id}/lock` \| `/release` | Sperren (Eigentum übernehmen) / Freigeben eines Elements |
 | DELETE | `/api/items/{id}` | vollständige Löschung (Rekursion nur über Ordner — Komponenten einer Baugruppe werden nie mitgelöscht) — **nur Administrator** |
 | GET | `/api/projects/{projectId}/relations` | Eltern-Kind-Beziehungen (Struktur/Stückliste) eines Projekts |
+| GET | `/api/items/{id}/children` \| `/descendants` | direkte Kinder eines Elements / das Element mit seinem ganzen Teilbaum, jedes einmal, Eltern zuerst (was Download holt; füllt die Transferliste von Anfang an) |
+| POST | `/api/items/cad-versions` | ob die lokalen Kopien von Komponenten bei einem CAD-Client die aktuelle CAD-Datei sind: je Komponente `current` / `older` / `unknown` / `none`, nach dem in die Datei geschriebenen Versionsstempel (`contentVersion`) oder ohne ihn nach SHA-256 (`fileHash`), mit Revision, Hochlader und Datum der aktuellen Datei |
 | POST/DELETE | `/api/items/{parentId}/children[/{childId}]` | Hinzufügen/Lösen eines Kindelements |
 | PATCH | `/api/items/{parentId}/children/{childId}/position` \| `/reorder` | Änderung der Stücklistenposition (einzelne Position oder gesamte neue Reihenfolge) |
 | PATCH | `/api/projects/{projectId}/roots/reorder` | Änderung der Reihenfolge der Baum-Wurzeln eines Projekts |
@@ -605,10 +749,22 @@ gelesen markiert oder gelöscht werden (`DELETE /api/notifications/{id}`).
 | GET | `/api/projects/{projectId}/documentation/extensions`, `/documentation` | dasselbe, für ein gesamtes Projekt |
 | GET | `/api/tags` | Tag-Liste |
 | POST/DELETE | `/api/items/{id}/tags[/{tagName}]` | Tag-Verwaltung |
+| GET | `/api/settings/tags` | alle Tags mit Anzahl der Elemente (nur Administrator) |
+| DELETE | `/api/settings/tags/{tagName}` | Tag aus der gesamten Datenbank löschen, auch bei freigegebenen Elementen (nur Administrator) |
 | PATCH/DELETE | `/api/items/{id}/properties[/{key}]` | Eigenschaftenverwaltung (gesperrt außerhalb des Status `w_pracy`/in Bearbeitung und bei Eigentümersperre — Ausnahme: Preisfelder) |
 | GET | `/api/items/{id}/revisions` | Historie der Revisionskommentare (nur Revisionen mit Kommentar) |
+| GET | `/api/items/{id}/title-block` | Daten für das Zeichnungsschriftfeld in der Hauptsprache des Heimatprojekts: Feldbeschriftungen, Benennung (+ Übersetzungen bei mehrsprachigem Projekt), Zeichnungsnummer, Revision, Werkstoff, gezeichnet / freigegeben mit Datum (nur aktuelle Revision), Bearbeitungen, Revisionstabelle (B, C, …), Firmenname und Logo |
 | GET | `/api/items/{id}/history` | vollständige Historie: Erstellung, Statusänderungen, Revisionen, hinzugefügter/entfernter Anhang, Eigentümersperre/-freigabe (wann/wer/Beschreibung), chronologisch |
 | GET/POST/PATCH/DELETE | `/api/materials[/{id}]` | Materialkatalog (Name + Gruppe/Untergruppe) |
+| GET/POST/PATCH/DELETE | `/api/processes[/{id}]` | Bearbeitungskatalog (Name, Beschreibung, `forParts`/`forAssemblies`) |
+| PUT | `/api/processes/{id}/texts` | Name und Beschreibung einer Bearbeitung in allen Sprachen auf einmal |
+| GET/POST/PATCH/DELETE | `/api/project-languages[/{id}]` | Dokumentationssprachen — Lesen für alle, Schreiben für den Administrator |
+| PUT | `/api/project-languages/{id}/default` | setzt die Standardsprache der Dokumentation — nur Administrator |
+| PATCH | `/api/projects/{id}/languages` | Hauptsprache, Mehrsprachigkeit und Sprachen eines Projekts — nur Administrator |
+| GET | `/api/item-names?languageId=&itemType=&search=` | vorhandene Teil-/Baugruppennamen in einer Sprache mit ihren Übersetzungen |
+| GET/PUT | `/api/document-labels/{languageId}` | Beschriftungen in Dokumenten (CSV-Überschriften) für eine Sprache — Lesen für alle, Schreiben für den Administrator; leerer Text stellt die eingebaute wieder her |
+| GET/PATCH | `/api/settings/company` | Firmenname und ob ein Logo vorhanden ist — Lesen für alle, Ändern für den Administrator |
+| GET/PUT/DELETE | `/api/settings/company/logo` | das Logo selbst (PNG/JPEG bis 2 MB, Typ nach Inhalt geprüft; in der Datenbank gespeichert) — Schreiben nur Administrator |
 | GET/POST/PATCH/DELETE | `/api/manufacturers[/{id}]`, `/api/manufacturers/{id}/contacts[/{contactId}]`, `/api/manufacturers/{id}/product-types[/{typeId}][/subtypes[/{subtypeId}]]` | Herstellerkatalog + Kontaktpersonen + Serien/Typen und deren Untertypen |
 | GET/POST/PATCH/DELETE | `/api/clients[/{id}]`, `/api/clients/{id}/contacts[/{contactId}]`, `/api/clients/{id}/name2[/{name2Id}]` | Kundenkatalog + Kontaktpersonen + deren Namen-2-Liste |
 | GET/POST/PATCH/DELETE | `/api/clients/{id}/nodes[/{nodeId}]`, `/nodes/folder`, `/nodes/file`, `/nodes/{nodeId}/file`, `/nodes/search` | eigener Dokumentenbaum eines Kunden (Ordner/Dateien — Upload/Download/Umbenennen/Löschen/Suche) |
@@ -616,13 +772,21 @@ gelesen markiert oder gelöscht werden (`DELETE /api/notifications/{id}`).
 | GET/POST/DELETE | `/api/saved-filters[/{id}]` | gespeicherte Filtersätze der Ansicht „Gesamte Datenbank" (privat pro Benutzer) |
 | GET/POST/DELETE | `/api/notifications[/{id}]`, `/{id}/read`, `/read-all` | Benachrichtigungsliste / als gelesen markieren (einzeln oder alle) / löschen — für den angemeldeten Benutzer |
 | GET/PATCH | `/api/notification-preferences` | Abschalten von Benachrichtigungen pro Typ für den angemeldeten Benutzer |
-| GET/POST | `/api/create-tickets/{ticket}`, `/attach-existing` | Korrelation CAD-Makro ↔ Browser (siehe `EasyPDM.FreeCad/README.md`) |
+| GET/POST | `/api/create-tickets/{ticket}`, `/attach-existing` | Korrelation CAD-Makro ↔ Browser (siehe `docs/README.md` des FreeCAD-Add-ons) |
 | GET/POST | `/api/drawing-tickets/{ticket}`, `/resolve` | Korrelation SolidWorks-Makro ↔ Browser für "zu welchem Element gehört diese Zeichnung", wenn ihre Ansichten auf mehr als ein bereits verknüpftes Element verweisen |
-| GET | `/api/config` | Speicherort für Dateien (z. B. zur Verwendung durch das FreeCAD-Makro) |
+| PUT/GET/DELETE | `/api/cad-requests` | ein CAD-Programm hinterlegt eine Formularanfrage für den offenen Browser-Tab, statt einen neuen zu öffnen / der Tab fragt sie ab / erledigt oder verworfen |
+| POST/GET | `/api/cad-requests/take` \| `/taken` | der Tab übernimmt eine Anfrage / das CAD-Programm fragt, ob sie übernommen wurde (flaches `1`/`0`) |
+| PUT/PATCH/GET/DELETE | `/api/progress` | die Transferliste: ein CAD-Programm meldet seine Dateien / hakt sie ab / der Browser fragt ab / die Person schließt die Liste |
+| POST/GET | `/api/progress/finish` \| `/cancel` \| `/cancelled` | der Lauf ist beendet (Bericht in den Benachrichtigungen) / die Person bittet um Abbruch / das CAD-Programm fragt, ob es abbrechen soll (flaches `1`/`0`) |
+| GET | `/api/config` | Speicherort für Dateien (verwendet von den Makros für SolidWorks und Inventor) |
 | GET/POST | `/api/settings/storage`, `/storage/move`, `/backup`, `/restore` | Speicherort/-statistiken, Verschieben, Sicherung (pg_dump + Dateien in einem ZIP), Wiederherstellung aus einer Sicherung — **nur Administrator** |
+| POST | `/api/settings/storage/clear-database` | Einstellungen → Dateispeicher → Gefahrenzone: leert die gewählten Kategorien (Projekte und Elemente, Materialien, Bearbeitungen, Hersteller, Kunden, Firmendaten); Konten und Servereinstellungen bleiben — **nur Administrator** |
+| GET/PUT | `/api/settings/upload-rules` | Größenlimits für Uploads je Dateierweiterung — **nur Administrator** |
 | GET/PATCH | `/api/settings/backup-schedule` | Zeitplan für automatische Sicherung (ein-/ausschalten, Häufigkeit, Tag, Uhrzeit, Anzahl aufbewahrter Kopien) — **nur Administrator** |
 | GET/PATCH | `/api/settings/item-number-prefixes[/{rodzaj}]` | Buchstaben-Präfixe der Elementnummer pro Art (die 4 Teile-Arten plus `Zlozenie` = gefertigte Baugruppe; zugekaufte/Kunden-Baugruppen nutzen das Präfix der Teile-Art) — **nur Administrator** |
 | GET/PATCH | `/api/settings/item-number-format` | Nummernformat für ab jetzt erstellte Elemente: `digits` (Mindestbreite zum Auffüllen mit Nullen, 0 = kein Auffüllen) und `withName` (ob der Elementname in Klammern angehängt wird). Beide bei PATCH optional und unabhängig gespeichert, da es in der Oberfläche zwei getrennte Abschnitte sind; beim Erstellen am Element eingefroren — **nur Administrator** |
+| GET/PATCH | `/api/settings/release-policy` | ob nur Administratoren „freigegeben“ setzen dürfen (`adminOnly`); lesen darf jeder, ändern nur der Administrator |
+| GET/PATCH | `/api/settings/catalog-policy` | ob nur Administratoren die Kataloge ändern dürfen (`adminOnly`); Lesen für alle, Ändern für den Administrator |
 | GET/POST | `/api/settings/item-number-sequence`, `/reset` | Vorschau/Zurückdrehen der Elementnummern-Sequenz — **nur Administrator** |
 | GET | `/api/settings/logs`, `/logs/{date}`, `/logs/{date}/download` | Liste der Tage mit gespeichertem Protokoll, die letzten N Zeilen eines bestimmten Tages, Download der vollständigen Datei — **nur Administrator** |
 
@@ -670,6 +834,27 @@ npm run dev      # http://localhost:5173
 Für die Bereitstellung: `npm run build` in `EasyPDM.Web/` überschreibt
 `EasyPDM.Api/wwwroot/` — `dotnet run` liefert das Ergebnis unter
 `http://localhost:5000` ohne zusätzliche Konfiguration aus.
+
+### Erlaubte Dateitypen (optional)
+
+Standardmäßig nimmt der Server jeden Dateityp und jede Größe an. Einstellungen → Dateispeicher →
+**Erlaubte Dateitypen** (Administratoren) schaltet Grenzen für jeden Endpunkt ein, der eine Datei
+speichert — Elemente, Element- und Projektanhänge, Kundendateien und Nachweise der
+Kundenprüfung:
+
+- Sobald die Liste mindestens eine Erweiterung enthält, werden nur diese Typen angenommen; jeder
+  andere Typ und eine Datei ohne Erweiterung wird mit 415 abgelehnt.
+- Jede Erweiterung hat eine eigene Größengrenze in MB (leer = keine Grenze); eine größere Datei
+  wird mit 413 abgelehnt. Ein Request-Body über der größten Grenze der Liste (plus 16 MB für das
+  Formular) wird vor dem Lesen abgelehnt, sodass eine zu große Datei nie erst in eine temporäre
+  Datei geschrieben wird. Hat ein Typ keine Grenze, hat auch der Request-Body keine.
+- „Von den CAD-Makros genutzte Typen hinzufügen“ ergänzt die Erweiterungen, die die Makros
+  senden (Modell- und Zeichnungsdateien, STEP, PDF, Vorschaubild), damit die Liste die Makros
+  nicht versehentlich aussperrt.
+
+Die Regeln liegen in der Tabelle `upload_rules` (Migration 079), hinter `GET`/`PUT
+/api/settings/upload-rules`. Die Wiederherstellung einer Sicherung ist ausgenommen: nur für
+Administratoren und enthält den ganzen Dateispeicher.
 
 ### Docker (empfohlen für die Server-Bereitstellung)
 
@@ -748,19 +933,11 @@ docker compose pull
 docker compose up -d
 ```
 
-> Solange das Repo (und das Paket in GHCR) privat ist, erfordern das obige `curl` und
-> `docker compose pull` eine Authentifizierung — `curl` mit einem
-> `Authorization: Bearer <token>`-Header, und vor `docker compose pull` zusätzlich
-> `docker login ghcr.io -u <login> -p <token>` (ein Token mit der Berechtigung
-> `read:packages`). Nach der Veröffentlichung des Repos/Images als öffentlich ist keine
-> Anmeldung mehr erforderlich.
->
-> **Einmalig, nach der ersten Veröffentlichung**: JEDES Paket in GHCR ist standardmäßig
-> PRIVAT, unabhängig von der Sichtbarkeit des Repos selbst — es muss einmal manuell auf
-> öffentlich umgestellt werden, für BEIDE Pakete (GitHub → Reiter **Packages** beim Repo
-> → `easypdm-api` / `easypdm-postgres` → **Package settings** → **Change visibility**),
-> sonst erhält `docker compose pull` ohne vorheriges `docker login` selbst bei einem
-> öffentlichen Repo einen 403/404-Fehler.
+> Das Repository und beide Images sind öffentlich, daher brauchen weder `curl` noch
+> `docker compose pull` eine Anmeldung. (Ein neu veröffentlichtes GHCR-Paket ist unabhängig von
+> der Sichtbarkeit des Repos zunächst privat; beide wurden einmal unter **Packages** beim Repo →
+> Paket → **Package settings** → **Change visibility** auf öffentlich gestellt. Ein neues Paket
+> bräuchte dasselbe.)
 
 **Update** auf diesem Weg: `docker compose pull && docker compose up -d` — ohne
 `git pull` (es gibt nichts zu pullen, Sie haben hier kein Repo), es wird einfach das
@@ -808,14 +985,31 @@ nur die Anwendung neu und ersetzt sie, und **startet den Dienst explizit neu**
 nichts bewirken würde). Neue Datenbankmigrationen wendet das Programm beim Start
 automatisch selbst an — es muss nichts Zusätzliches manuell getan werden.
 
-> Das Skript baut aus den Quellen dieses Repositorys (wie `run.sh`, nur als dauerhafter
-> Dienst statt als Vordergrundprozess) — es gibt (noch) kein separates, fertiges
-> Binär-Release zum Herunterladen. Die eigenständige veröffentlichte ausführbare Datei
-> selbst wurde tatsächlich ausgeführt und geprüft (liefert das Frontend aus,
-> protokolliert), und der Inhalt der systemd-Unit wurde mit `systemd-analyze verify`
-> überprüft; der vollständige Skriptablauf (Anlage von Rolle/Datenbank/Systemkonto über
-> `sudo`) wurde noch nicht end-to-end ausgeführt — beobachten Sie beim ersten Start die
-> Ausgabe und melden Sie, falls etwas nicht funktioniert.
+> Aus einem Klon baut das Skript aus den Quellen dieses Repositorys (wie `run.sh`, nur als
+> dauerhafter Dienst statt als Vordergrundprozess); das fertige Paket unten überspringt den
+> Build. Beide Wege laufen in der CI auf einem sauberen Ubuntu von Anfang bis Ende — Installation,
+> Prüfung, dass der Dienst antwortet, Update, Deinstallation (`test-linux-installer.yml` für den
+> Klon, `build-linux-package.yml` für das Paket).
+
+#### Fertiges Paket (ohne lokales .NET SDK/Node.js)
+
+`.github/workflows/build-linux-package.yml` baut das Frontend und das eigenständige Backend auf
+einem Ubuntu-Runner von GitHub und packt sie zusammen mit
+`install-easypdm-linux.sh`/`uninstall-easypdm-linux.sh`/`db/schema.sql` in eine Datei
+`EasyPDM-Linux-x64_v<version>.tar.gz` (Versionsnummer aus `MyAppVersion` in
+`packaging/windows/EasyPDM.iss`). Das Paket liegt jedem Release bei. Die Zielmaschine braucht
+dann nur `sudo`, kein `.NET SDK` und kein `Node.js`:
+
+```bash
+mkdir easypdm
+tar xzf EasyPDM-Linux-x64_v<version>.tar.gz -C easypdm   # das Archiv hat keinen Oberordner
+cd easypdm
+sudo ./install-easypdm-linux.sh
+```
+
+`install-easypdm-linux.sh` erkennt den mitgelieferten, bereits gebauten Ordner `publish/`
+(`PACKAGE_MODE=1`) und überspringt den Build — alles Übrige (PostgreSQL, systemd-Dienst, Update
+durch erneutes Ausführen aus einem neueren Paket) funktioniert wie oben beschrieben.
 
 ### Windows — Installer (`.exe`, Inno Setup)
 
@@ -876,9 +1070,9 @@ das bereits migrierte Schema nicht lesen.
 > (u. a. keine lokalen `const`-Abschnitte in Funktionen, `LoadStringFromFile` erfordert
 > `AnsiString`, kein `Randomize`/`RandSeed`/`GetTickCount` — es gibt keine
 > dokumentierte Möglichkeit, den eingebauten `Random` manuell zu initialisieren, daher
-> wird er unverändert verwendet). Die eigentliche End-to-End-Installation auf einer
-> lebenden Maschine mit PostgreSQL wurde noch nicht manuell getestet — beobachten Sie
-> beim ersten Start den Ablauf und melden Sie, was nicht funktioniert.
+> wird er unverändert verwendet). `build-windows-installer.yml` installiert das Ergebnis außerdem
+> auf einem Windows-Runner mit PostgreSQL, zweimal (Neuinstallation und simuliertes Update), und
+> prüft, dass der Dienst startet und der Server antwortet.
 
 Erste Anmeldung: **`admin` / `admin`** (das Konto wird automatisch angelegt, falls die
 Tabelle `users` leer ist — siehe "Anmeldung, Rollen und Projektzugriff" oben). Ändern
@@ -886,8 +1080,8 @@ Sie dieses Passwort sofort nach der Anmeldung.
 
 ## Bekannte Einschränkungen
 
-1. **Keine Validierung von Größe/Typ hochgeladener Dateien und Anhänge** — jede Datei
-   wird akzeptiert, unabhängig von Erweiterung oder Größe.
+1. **Uploads sind standardmäßig nicht begrenzt** — jeder Dateityp und jede Größe geht durch,
+   bis ein Administrator „Erlaubte Dateitypen“ einrichtet (siehe oben).
 2. **Der Dateispeicher (`storage/`) ist ein gewöhnlicher Ordner auf der Festplatte des
    Servers.** Sicherung/Wiederherstellung über die Einstellungen packt einen `pg_dump`
    der Datenbank zusammen mit dem Dateispeicher in ein einziges ZIP; es kann manuell
@@ -897,25 +1091,31 @@ Sie dieses Passwort sofort nach der Anmeldung.
    vom `ScheduledBackupService` geprüft, gespeichert in einem separaten Verzeichnis
    `backups/` (unabhängig von `storage/`, damit eine Sicherung sich nicht selbst
    einpackt), mit einer konfigurierbaren Anzahl aufbewahrter letzter Kopien
-   (standardmäßig 14 — ältere werden automatisch gelöscht). Die Dateiversionierung bei
-   einem Revisionswechsel funktioniert heute nur im FreeCAD-Makro-Ablauf
-   (`storage/components/`, eine Datei pro Revision, siehe `EasyPDM.FreeCad/README.md`) —
-   gewöhnliche, aus der Web-Anwendung hinzugefügte Anhänge haben keine automatische
-   Verknüpfung zur Revisionsnummer.
-3. **Nicht jede Operation zeichnet auf, „wer es getan hat"** — die Erstellung eines
-   Elements (`created_by`), eine Statusänderung, ein Revisionskommentar, das
-   Hinzufügen/Entfernen eines Anhangs und die Eigentümersperre/-freigabe tun dies
-   bereits (sichtbar in der „Historie"), aber z. B. das Ändern von
-   Eigenschaften/Name/Tags zeichnet den Autor nicht auf.
+   (standardmäßig 14 — ältere werden automatisch gelöscht). Die Wiederherstellung führt
+   `pg_restore` mit der Rolle aus dem Connection-String und `--no-owner --no-privileges` aus
+   (eine Sicherung aus einer anderen Installation hat einen anderen Eigentümer und andere
+   GRANTs) und wendet danach sofort ausstehende Migrationen an, sodass eine Sicherung aus einer
+   älteren Version ohne Neustart nutzbar ist. Dateipfade in der Datenbank sind absolut, daher
+   enthält das Sicherungs-ZIP `storage-root.txt`, und die Wiederherstellung schreibt jede
+   Pfadspalte aus `StoragePaths.FileTables` auf den Speicher dieses Servers um; bei älteren
+   Sicherungen ohne diese Datei wird jeder Pfad über sein Ende im wiederhergestellten Speicher
+   gefunden. Das Verschieben des Speichers nutzt dieselbe Tabellenliste. Eine CAD-Datei pro Revision ergibt sich aus den Dateinamen der Makros
+   (`Datensatzname.REVISION.Endung`, in jeder CAD-Integration, per HTTP-Upload oder, bei den
+   SolidWorks- und Inventor-Makros, per Registrierung in `storage/components/`): Derselbe Name ersetzt die Datei dieser
+   Revision, ein neuer steht daneben. Eine von Hand unter demselben Namen in einen CAD-Platz
+   gelegte Datei ersetzt die vorherige, egal zu welcher Revision sie gehörte.
+3. **Die Historie umfasst nur Elemente.** Die Erstellung eines Elements, Statusänderungen,
+   Revisionskommentare, Anhänge, Eigentümersperre/-freigabe sowie Änderungen von Name,
+   Eigenschaften und Tags (`item_change_history`, Migration 077) zeichnen auf, wer es getan
+   hat — sichtbar in der „Historie"; Stücklistenänderungen, Verschiebungen in der Struktur und
+   Änderungen an Projekt oder Kunde nicht. Eine Eigenschafts- oder Namensänderung wird nur
+   erfasst, wenn sich der Wert wirklich ändert (Vergleich als `jsonb`, also `1.50` gleich
+   `1.5`), sodass Masse und Material, die ein CAD-Makro bei jedem Speichern sendet, nichts
+   hinzufügen.
 4. **In Docker übersteht „Speicherort ändern" für den Dateispeicher (Einstellungen ->
    Dateispeicher) keinen Image-Rebuild** — diese Operation schreibt den neuen Pfad in
-   `appsettings.json` innerhalb des `api`-Containers (außerhalb des Volumes
+   `appsettings.Local.json` im Anwendungsordner des `api`-Containers (außerhalb des Volumes
    `pdm-data`), sodass er nach `docker compose up --build` auf den Wert der im
    `Dockerfile` gesetzten Umgebungsvariable `StorageRoot` zurückfällt. Die Änderung des
    Speicherorts selbst funktioniert während der Lebensdauer des Containers korrekt —
    das Problem betrifft nur die Persistenz dieser Einstellung über Rebuilds hinweg.
-
-## Nächste Schritte (vorgeschlagene Reihenfolge)
-
-1. Upload-Validierung (Typ/Größe) für Elemente und Anhänge.
-2. Aufzeichnung des Autors von Eigenschafts-/Name-/Tag-Änderungen (Punkt 3 oben).

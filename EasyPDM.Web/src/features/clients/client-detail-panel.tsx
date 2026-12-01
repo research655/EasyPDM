@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { ArrowUpRight, Pencil, Trash2 } from "lucide-react"
+import { Pencil, Trash2 } from "lucide-react"
 
 import { api, ApiError } from "@/api/client"
 import type { ClientDetail } from "@/api/types"
@@ -12,8 +12,10 @@ import { Label } from "@/components/ui/label"
 import { SectionLabel } from "@/components/ui/section-label"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { ContactDialog } from "@/features/clients/client-contact-dialog"
+import { ClientProjectsList } from "@/features/clients/client-projects-list"
 import { ClientFileSearch } from "@/features/clients/client-file-search"
 import { ClientFileTree } from "@/features/clients/client-file-tree"
+import { useCatalogEditable } from "@/features/settings/catalog-editable-context"
 import { useLanguage } from "@/i18n/use-language"
 
 function ClientDetailPanel({
@@ -30,6 +32,7 @@ function ClientDetailPanel({
   onAddName2: (client: Pick<ClientDetail, "id" | "name">) => void
 }) {
   const { t } = useLanguage()
+  const editable = useCatalogEditable()
   const [client, setClient] = useState<ClientDetail | null>(null)
   const [name, setName] = useState("")
   const [location, setLocation] = useState("")
@@ -119,85 +122,83 @@ function ClientDetailPanel({
     <div className="flex flex-col gap-4">
       <div className="flex items-start justify-between gap-2">
         <div className="flex-1 flex flex-col gap-2">
-          <Input
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            onBlur={save}
-            className="text-[15px] font-semibold"
-            placeholder={t("common.name")}
-          />
-          <div className="flex-1 flex flex-col gap-1">
-            <Label htmlFor="client-location">{t("client.locationLabel")}</Label>
-            <Input
-              id="client-location"
-              value={location}
-              onChange={(e) => setLocation(e.target.value)}
-              onBlur={save}
-              placeholder={t("client.locationPlaceholder")}
-            />
-          </div>
+          {/* Tylko do odczytu: zwykły tekst zamiast zablokowanych pól — wyszarzone pole wyglądało
+              na nieaktywne, a podpowiedź pustej lokalizacji („np. Warszawa”) na prawdziwą wartość. */}
+          {editable ? (
+            <>
+              <Input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                onBlur={save}
+                className="text-[15px] font-semibold"
+                placeholder={t("common.name")}
+              />
+              <div className="flex-1 flex flex-col gap-1">
+                <Label htmlFor="client-location">{t("client.locationLabel")}</Label>
+                <Input
+                  id="client-location"
+                  value={location}
+                  onChange={(e) => setLocation(e.target.value)}
+                  onBlur={save}
+                  placeholder={t("client.locationPlaceholder")}
+                />
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="text-[15px] font-semibold">{client.name}</div>
+              <div className="flex flex-col gap-1">
+                <Label>{t("client.locationLabel")}</Label>
+                <div className="text-sm">{client.location || "—"}</div>
+              </div>
+            </>
+          )}
           <FormError>{nameError}</FormError>
         </div>
-        <div className="flex flex-wrap items-center justify-end gap-1.5">
-          <Button size="sm" variant="secondary" onClick={() => onAddName2(client)}>
-            {t("client.addName2Button")}
-          </Button>
-          <Button
-            size="sm"
-            variant="destructive"
-            onClick={() => {
-              setDeleteError(null)
-              setConfirmingDelete(true)
-            }}
-          >
-            {t("client.deleteButton")}
-          </Button>
-        </div>
-      </div>
-
-      <div>
-        <SectionLabel>{t("client.projectsLabel")}</SectionLabel>
-        {client.projects.length > 0 ? (
-          <ul className="mt-1 flex max-h-[7.5rem] flex-col gap-1 overflow-y-auto">
-            {client.projects.map((p) => (
-              <li key={p.id} className="flex items-center gap-2 text-[12.5px]">
-                <span className="min-w-0 flex-1 truncate">{p.name}</span>
-                {onNavigateToProject && (
-                  <Button
-                    type="button"
-                    size="icon-xs"
-                    onClick={() => onNavigateToProject(p.id)}
-                    aria-label={t("client.goToProjectAria")}
-                    title={t("client.goToProjectAria")}
-                  >
-                    <ArrowUpRight />
-                  </Button>
-                )}
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <Hint>{t("client.noProjects")}</Hint>
+        {editable && (
+          <div className="flex flex-wrap items-center justify-end gap-1.5">
+            <Button size="sm" variant="secondary" onClick={() => onAddName2(client)}>
+              {t("client.addName2Button")}
+            </Button>
+            <Button
+              size="sm"
+              variant="destructive"
+              onClick={() => {
+                setDeleteError(null)
+                setConfirmingDelete(true)
+              }}
+            >
+              {t("client.deleteButton")}
+            </Button>
+          </div>
         )}
       </div>
+
+      <ClientProjectsList
+        projects={client.projects}
+        emptyHint={t("client.noProjects")}
+        onNavigateToProject={onNavigateToProject}
+      />
 
       <div>
         <div className="mb-1 flex items-center justify-between">
           <SectionLabel>{t("client.contactsLabel")}</SectionLabel>
-          <ContactDialog
-            trigger={
-              <Button size="sm" variant="secondary">
-                {t("client.addContactButton")}
-              </Button>
-            }
-            title={t("client.addContactTitle")}
-            confirmLabel={t("common.add")}
-            onSubmit={async (body) => {
-              await api.addClientContact(id, body)
-              await refetch()
-              await onClientsRefetch()
-            }}
-          />
+          {editable && (
+            <ContactDialog
+              trigger={
+                <Button size="sm" variant="secondary">
+                  {t("client.addContactButton")}
+                </Button>
+              }
+              title={t("client.addContactTitle")}
+              confirmLabel={t("common.add")}
+              onSubmit={async (body) => {
+                await api.addClientContact(id, body)
+                await refetch()
+                await onClientsRefetch()
+              }}
+            />
+          )}
         </div>
 
         {client.contacts.length > 0 ? (
@@ -219,30 +220,32 @@ function ClientDetailPanel({
                   <TableCell>{c.phone || "-"}</TableCell>
                   <TableCell>{c.email || "-"}</TableCell>
                   <TableCell>
-                    <div className="flex items-center gap-0.5">
-                      <ContactDialog
-                        trigger={
-                          <Button size="icon-xs" variant="ghost" aria-label={t("client.editContactAria")}>
-                            <Pencil className="size-3.5 text-muted-foreground" />
-                          </Button>
-                        }
-                        title={t("client.editContactTitle")}
-                        confirmLabel={t("common.save")}
-                        initial={c}
-                        onSubmit={async (body) => {
-                          await api.updateClientContact(id, c.id, body)
-                          await refetch()
-                        }}
-                      />
-                      <Button
-                        size="icon-xs"
-                        variant="ghost"
-                        aria-label={t("client.deleteContactAria")}
-                        onClick={() => setConfirmingDeleteContactId(c.id)}
-                      >
-                        <Trash2 className="size-3.5 text-muted-foreground" />
-                      </Button>
-                    </div>
+                    {editable && (
+                      <div className="flex items-center gap-0.5">
+                        <ContactDialog
+                          trigger={
+                            <Button size="icon-xs" variant="ghost" aria-label={t("client.editContactAria")}>
+                              <Pencil className="size-3.5 text-muted-foreground" />
+                            </Button>
+                          }
+                          title={t("client.editContactTitle")}
+                          confirmLabel={t("common.save")}
+                          initial={c}
+                          onSubmit={async (body) => {
+                            await api.updateClientContact(id, c.id, body)
+                            await refetch()
+                          }}
+                        />
+                        <Button
+                          size="icon-xs"
+                          variant="ghost"
+                          aria-label={t("client.deleteContactAria")}
+                          onClick={() => setConfirmingDeleteContactId(c.id)}
+                        >
+                          <Trash2 className="size-3.5 text-muted-foreground" />
+                        </Button>
+                      </div>
+                    )}
                   </TableCell>
                 </TableRow>
               ))}

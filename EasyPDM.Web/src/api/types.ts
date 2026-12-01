@@ -20,6 +20,9 @@ export interface ManagedUser {
   id: string
   username: string
   displayName: string
+  // Imię i nazwisko — do tabelki rysunkowej. null tylko na kontach sprzed ich wprowadzenia.
+  firstName: string | null
+  lastName: string | null
   email: string | null
   role: UserRole
 }
@@ -60,6 +63,12 @@ export interface Project {
   endDate: string | null
   createdAt: string
   itemCount: number
+  // Języki dokumentacji projektu. Język główny ma każdy projekt (na start domyślny z
+  // ustawień); wielojęzyczny ma dodatkowo listę languageIds, na której zawsze jest też główny.
+  // Jednojęzyczny ma listę pustą.
+  mainLanguageId: number
+  multilingual: boolean
+  languageIds: number[]
 }
 
 export type ItemType = "folder" | "part" | "file" | "assembly"
@@ -183,6 +192,9 @@ export interface Item {
   // Rodzaju nie da się już zmienić: element ma plik w którymś z czterech wyróżnionych pól,
   // a ich nazwy zawierają jego numer, który od rodzaju zależy (zob. PropertyEndpoints).
   kindLocked: boolean
+  // Nazwy też nie -- wchodzi do nazwy tych plików, chyba że element powstał bez nazwy w
+  // nazwie rekordu ("C0005.A.sldprt").
+  nameLocked?: boolean
   showInTree: boolean
   // Czy element jest czyimś dzieckiem w strukturze (folder, złożenie) -- zob. GET /api/items.
   hasParent?: boolean
@@ -212,6 +224,59 @@ export function canEditOwnerLocked(
 
 export type Tag = string
 
+// Ustawienia -> Język -> Języki projektu: języki dokumentacji firmy (nie interfejsu).
+// Skrót to 1-3 wielkie litery A-Z.
+export interface ProjectLanguage {
+  id: number
+  name: string
+  code: string
+  // Domyślny język dokumentacji — zawsze dokładnie jeden na liście.
+  isDefault: boolean
+}
+
+// Podpowiedź nazwy przy tworzeniu elementu: nazwa istniejącego elementu w danym języku i jej
+// tłumaczenia na inne języki (GET /api/item-names).
+export interface ItemNameSuggestion {
+  name: string
+  texts: { languageId: number; name: string }[]
+}
+
+// Ustawienia -> Firma: nazwa i logo do tabelki rysunkowej.
+export interface CompanyProfile {
+  name: string | null
+  hasLogo: boolean
+  logoUpdatedAt: string | null
+}
+
+// Podpis w dokumentach (nagłówek CSV, pole tabelki rysunkowej) w jednym języku dokumentacji.
+// custom = zmieniony przez administratora; inaczej text === defaultText (wbudowany).
+export interface DocumentLabel {
+  key: string
+  text: string
+  defaultText: string
+  custom: boolean
+  // Wbudowany podpis angielski — pokazywany obok tłumaczenia jako punkt odniesienia.
+  baseText: string
+}
+
+// Token makra CAD (Ustawienia -> Użytkownicy): kto, z którego makra, kiedy ostatnio użyty.
+export interface MacroToken {
+  id: string
+  userId: string
+  username: string
+  displayName: string
+  client: string
+  createdAt: string
+  lastUsedAt: string
+  expiresAt: string
+}
+
+// Ustawienia -> Tagi (administrator): tag z liczbą elementów, które go noszą.
+export interface TagUsage {
+  name: string
+  itemCount: number
+}
+
 // Opcjonalny komentarz do rewizji (tylko rewizje, którym faktycznie nadano komentarz —
 // nie każda rewizja go ma).
 export interface RevisionComment {
@@ -219,6 +284,8 @@ export interface RevisionComment {
   revisionLabel: string
   comment: string
   createdAt: string
+  // Who opened the revision (moved the item back to In progress), first and last name.
+  createdBy: string | null
 }
 
 // Historia Części/Złożenia (do panelu "Historia") — kilka rodzajów wpisów połączonych
@@ -233,6 +300,11 @@ export type HistoryEventType =
   | "attachment_removed"
   | "owner_locked"
   | "owner_released"
+  | "name_changed"
+  | "property_set"
+  | "property_removed"
+  | "tag_added"
+  | "tag_removed"
 
 export interface HistoryEntry {
   type: HistoryEventType
@@ -244,6 +316,11 @@ export interface HistoryEntry {
   revisionLabel: string | null
   comment: string | null
   fileName: string | null
+  // name_changed / property_* / tag_*: klucz właściwości oraz wartość przed i po
+  // (null = po tej stronie nie istniała).
+  key: string | null
+  oldValue: string | null
+  newValue: string | null
 }
 
 export interface ItemRelation {
@@ -319,6 +396,10 @@ export type NotificationType =
   // Raport z zakończonego biegu makra CAD — zob. BuildReport w TransferProgressEndpoints.cs
   // po kształt "data" (kind/total/done/skipped/failed/pending/entries/omitted).
   | "cad_transfer_finished"
+  // Assigned to work on an assembly by the project's lead (data: itemLabel, projectName, assignedBy).
+  | "assembly_assigned"
+  // The project's lead reviewed a progress report (data: itemLabel, projectName, status, reviewedBy).
+  | "progress_reviewed"
 
 // "data" niesie surowe dane zapisane w momencie zdarzenia (np. itemLabel, projectName) —
 // treść jest renderowana po stronie frontu (i18n), zob. describe() w notification-bell.tsx.
@@ -344,6 +425,80 @@ export interface Material {
   name: string
   group: string | null
   subgroup: string | null
+}
+
+// Obróbka z katalogu (menu "Obróbka"). Nazwa nie jest unikalna: "Hartowanie" może mieć kilka
+// wariantów różniących się opisem.
+export interface Process {
+  id: number
+  // Nazwa i opis w domyślnym języku dokumentacji; gdy obróbka nie ma tłumaczenia na ten
+  // język — tekst z innego, a languageId mówi z którego.
+  name: string
+  description: string | null
+  languageId: number | null
+  forParts: boolean
+  forAssemblies: boolean
+  // Teksty we wszystkich językach, w których obróbka je ma.
+  texts: ProcessText[]
+}
+
+export interface ProcessText {
+  languageId: number
+  name: string
+  description: string | null
+}
+
+// Obróbka wybrana w elemencie (properties.processes): identyfikator z katalogu i KOPIA nazwy
+// oraz opisu z chwili wyboru. Identyfikator odróżnia warianty o tej samej nazwie, a kopia
+// sprawia, że element wydany zostaje z tą specyfikacją, z którą go wydano, nawet gdy opis w
+// katalogu się zmieni albo obróbka zniknie. id null = zapis sprzed wariantów (sama nazwa).
+// texts to kopia nazwy i opisu we WSZYSTKICH językach z chwili wyboru — element pokazuje
+// obróbkę w głównym języku projektu (zob. localizeProcess); name/description to wersja w
+// domyślnym języku, a zarazem całość starszych wpisów, zapisanych jeszcze bez texts.
+export interface ProcessRef {
+  id: number | null
+  name: string
+  description: string | null
+  texts?: ProcessText[]
+}
+
+export function readProcessRefs(value: unknown): ProcessRef[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((entry): ProcessRef[] => {
+    if (typeof entry === "string") return [{ id: null, name: entry, description: null }]
+    if (entry && typeof entry === "object" && typeof (entry as { name?: unknown }).name === "string") {
+      const e = entry as { id?: unknown; name: string; description?: unknown; texts?: unknown }
+      const texts = Array.isArray(e.texts)
+        ? e.texts.flatMap((t): ProcessText[] =>
+            t && typeof t === "object" && typeof t.languageId === "number" && typeof t.name === "string"
+              ? [{ languageId: t.languageId, name: t.name, description: typeof t.description === "string" && t.description ? t.description : null }]
+              : []
+          )
+        : undefined
+      return [
+        {
+          id: typeof e.id === "number" ? e.id : null,
+          name: e.name,
+          description: typeof e.description === "string" && e.description ? e.description : null,
+          ...(texts && texts.length > 0 ? { texts } : {}),
+        },
+      ]
+    }
+    return []
+  })
+}
+
+// Nazwa i opis obróbki w danym języku dokumentacji, z kopii zapisanej w elemencie; bez
+// tłumaczenia na ten język (albo przy starszym wpisie bez kopii) — wersja domyślna.
+export function localizeProcess(ref: ProcessRef, languageId: number | undefined): { name: string; description: string | null } {
+  const text = languageId === undefined ? undefined : ref.texts?.find((t) => t.languageId === languageId)
+  return text ? { name: text.name, description: text.description } : { name: ref.name, description: ref.description }
+}
+
+// "Hartowanie (50 HRC)" — opis w nawiasie, bo sama nazwa nie odróżnia wariantów.
+export function processLabel(ref: ProcessRef, languageId?: number): string {
+  const { name, description } = localizeProcess(ref, languageId)
+  return description ? `${name} (${description.replace(/\s*\n\s*/g, " ")})` : name
 }
 
 // Lekki wpis do listy/wyszukiwarki producentów — bez osób kontaktowych (te dociągane są
@@ -409,6 +564,69 @@ export interface ClientContact {
   address: string | null
 }
 
+// An EasyPDM user as the project's team shows them: first and last name, else display name.
+export interface TeamUser {
+  userId: string
+  name: string
+}
+
+// The company's side of a project: its lead and the people taking part with their roles
+// (one person may hold several); candidates are the users who can see the project.
+export interface ProjectTeam {
+  leadUserId: string | null
+  leadName: string | null
+  members: (TeamUser & { id: number; role: string })[]
+  candidates: TeamUser[]
+}
+
+// Who works on an assembly, from its project's team; canEdit for an administrator or the
+// project's lead.
+export interface AssemblyAssignees {
+  assignees: (TeamUser & { isLead: boolean })[]
+  candidates: TeamUser[]
+  canEdit: boolean
+}
+
+// "My work": a progress report on an assembly, with the project lead's review.
+export interface ProgressEntry {
+  id: number
+  authorId: string | null
+  authorName: string
+  note: string
+  percent: number
+  createdAt: string
+  reviewStatus: "accepted" | "remarks" | null
+  reviewComment: string | null
+  reviewerName: string | null
+  reviewedAt: string | null
+  canDelete: boolean
+}
+
+export interface MyWorkAssembly {
+  itemId: string
+  label: string
+  // The item number on its own (null when the item has none), the name and the revision letter.
+  number: string | null
+  name: string
+  revisionLabel: string | null
+  canReport: boolean
+  assignees: (TeamUser & { isLead: boolean })[]
+  entries: ProgressEntry[]
+}
+
+export interface MyWork {
+  deleteMinutes: number
+  projects: { projectId: string; projectName: string; isLead: boolean; assemblies: MyWorkAssembly[] }[]
+}
+
+// A person on the client's side involved in a project, with their role in it.
+export interface ProjectContact extends Omit<ClientContact, "id"> {
+  // The row: one person can be on a project several times, with different roles.
+  id: number
+  contactId: number
+  role: string
+}
+
 export interface ClientProjectSummary {
   id: string
   name: string
@@ -430,6 +648,7 @@ export interface ClientName2 {
 // tego poziomu) front dociąga osobno przez getClient(clientId).contacts.
 export interface ClientName2Detail extends ClientName2 {
   contacts: ClientContact[]
+  projects: ClientProjectSummary[]
 }
 
 export interface ClientDetail {
@@ -577,10 +796,16 @@ export interface Attachment {
   fileName: string
   fileSize: number | null
   uploadedAt: string | null
+  // First and last name of whoever uploaded it (display name for accounts without them);
+  // null for files from before this was recorded, or when the account was deleted.
+  uploadedBy: string | null
   // "image" — zrzut modelu zrobiony przez makro CAD przy wysyłce, to on jest podglądem 3D
   // w panelu elementu (wcześniej renderowaliśmy w tym celu plik STEP w przeglądarce).
   // Wgrywany RAZEM ze STEP-em i razem z nim kasowany, zob. AttachmentEndpoints.cs.
   role: "pdf" | "step" | "cad" | "drawing" | "image" | null
+  // Changes with the stored file -- also when the server rewrites it in place, as the drawing
+  // stamp does on review and release. Put into the file's URL so a preview reloads.
+  version: string | null
 }
 
 // Postęp wysyłki/pobierania prowadzonego przez makro CAD — stan żyje w pamięci serwera,
@@ -626,4 +851,17 @@ export interface CadRequest {
   // Komponent złożenia, nie element główny wysyłki — zob. PendingTicket.component.
   component?: boolean
   taken: boolean
+}
+
+// Dozwolony typ przesyłanego pliku (Ustawienia -> Magazyn plików): rozszerzenie z kropką, małymi
+// literami, i limit w MB (null = bez limitu). Pusta lista = każdy typ.
+export interface UploadRule {
+  extension: string
+  maxSizeMb: number | null
+}
+
+export interface UploadRulesInfo {
+  rules: UploadRule[]
+  // Rozszerzenia wysyłane przez makra CAD -- podpowiedź, żeby lista nie odcięła makr.
+  cadMacroExtensions: string[]
 }

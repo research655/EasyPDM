@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react"
 
 import { api } from "@/api/client"
-import { canEditOwnerLocked, isLocked, type Item } from "@/api/types"
+import { canEditOwnerLocked, isLocked, readProcessRefs, type Item, type ProcessRef } from "@/api/types"
 import { useAuth } from "@/features/auth/use-auth"
 import { Button } from "@/components/ui/button"
 import { FormError } from "@/components/ui/form-error"
@@ -22,7 +22,9 @@ import {
   ProductTypeAndSubtypeFields,
   PropField,
 } from "@/features/items/property-fields"
+import { ProcessSelect } from "@/features/processes/process-select"
 import type { TranslationKey } from "@/i18n/translations"
+import { ItemNameTranslationsDialog } from "@/features/items/item-name-translations-dialog"
 import { useLanguage } from "@/i18n/use-language"
 
 const CURRENCIES = [
@@ -58,7 +60,7 @@ const ASSEMBLY_KINDS: { value: string; labelKey: TranslationKey }[] = [
 // rodzajów, nie "należy" do żadnego konkretnego. Tak samo "mass" — masę ma Część każdego
 // rodzaju i Złożenie, więc zmiana rodzaju nie ma prawa jej kasować.
 const PART_KIND_FIELDS: Record<string, string[]> = {
-  Wykonywana: ["material", "price", "currency", "priceType", "priceDate"],
+  Wykonywana: ["material", "price", "currency", "priceType", "priceDate", "processes"],
   Zakupowa: [
     "manufacturer",
     "productType",
@@ -78,7 +80,7 @@ const PART_KIND_FIELDS: Record<string, string[]> = {
 // blokami rodzajów), więc nie ma jej tu na liście do czyszczenia — tak samo jak w
 // PART_KIND_FIELDS wyżej.
 const ASSEMBLY_KIND_FIELDS: Record<string, string[]> = {
-  Wykonywane: [],
+  Wykonywane: ["processes"],
   Zakupowe: ["manufacturer", "productType", "productSubtype"],
   Klienta: ["client", "clientName2"],
 }
@@ -171,16 +173,20 @@ function PartSummaryFields({
       </div>
 
       <Label htmlFor="part-name">{t("common.name")}</Label>
-      <Input
-        id="part-name"
-        value={name}
-        disabled={locked}
-        onChange={(e) => setName(e.target.value)}
-        onBlur={saveName}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") (e.target as HTMLInputElement).blur()
-        }}
-      />
+      {item.nameLocked && !locked && <Hint>{t("part.nameLockedHint")}</Hint>}
+      <div className="flex items-center gap-1.5">
+        <ItemNameTranslationsDialog item={item} disabled={locked} onChanged={onChanged} />
+        <Input
+          id="part-name"
+          value={name}
+          disabled={locked || item.nameLocked}
+          onChange={(e) => setName(e.target.value)}
+          onBlur={saveName}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") (e.target as HTMLInputElement).blur()
+          }}
+        />
+      </div>
 
       {!isAssembly && (rodzaj === "Wykonywana" || rodzaj === "Normalia") && (
         <MaterialField
@@ -211,6 +217,16 @@ function PartPropertyForm({
   const ownerBlocked = user ? !canEditOwnerLocked(item, user.id) : false
   const locked = statusLocked || ownerBlocked
   const [error, setError] = useState<string | null>(null)
+
+  async function saveProcesses(next: ProcessRef[]) {
+    try {
+      setError(null)
+      await api.updateProperties(item.id, { processes: next })
+      await onChanged()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("part.saveFieldFailed"))
+    }
+  }
 
   async function saveField(key: string, value: string) {
     // Producent → Seria/Typ → Podtyp to łańcuch zależności: każdy poziom należy do
@@ -251,6 +267,7 @@ function PartPropertyForm({
 
       {rodzaj === "Wykonywana" && (
         <>
+          <ProcessesField item={item} target="part" disabled={locked} onSave={saveProcesses} />
           <PriceRow item={item} onChanged={onChanged} onError={setError} />
           <PropField label={t("part.notes")} propKey="notes" value={propValue("notes")} onSave={saveField} disabled={locked} onError={setError} />
         </>
@@ -294,10 +311,18 @@ function PartPropertyForm({
         </>
       )}
 
+      {/* Złożenie wykonywane: masa (wyżej) i dodatkowe informacje, jak przy części. Wcześniej
+          miało tylko generyczny edytor klucz–wartość, z którym nie było wiadomo, co zrobić. */}
+      {rodzaj === "Wykonywane" && (
+        <>
+          <ProcessesField item={item} target="assembly" disabled={locked} onSave={saveProcesses} />
+          <PropField label={t("part.notes")} propKey="notes" value={propValue("notes")} onSave={saveField} disabled={locked} onError={setError} />
+        </>
+      )}
+
       {/* Złożenie zakupowe — kupiony podzespół ma producenta i typ produktu dokładnie tak
-          samo jak część zakupowa. Reszta jego właściwości (cena, cokolwiek własnego) zostaje
-          w generycznym PropertyEditorze pod spodem, zob. item-detail-panel.tsx; masa ma już
-          własne pole wyżej. */}
+          samo jak część zakupowa, i tak jak ona dodatkowe informacje. Masa ma własne pole
+          wyżej. */}
       {rodzaj === "Zakupowe" && (
         <>
           <ManufacturerField value={propValue("manufacturer")} onSave={saveField} disabled={locked} onError={setError} />
@@ -309,6 +334,7 @@ function PartPropertyForm({
             disabled={locked}
             onError={setError}
           />
+          <PropField label={t("part.notes")} propKey="notes" value={propValue("notes")} onSave={saveField} disabled={locked} onError={setError} />
         </>
       )}
 
@@ -332,6 +358,8 @@ function PriceRow({
   const currency = typeof item.properties.currency === "string" ? item.properties.currency : "PLN"
   const priceType = typeof item.properties.priceType === "string" ? item.properties.priceType : ""
   const priceDate = typeof item.properties.priceDate === "string" ? item.properties.priceDate : ""
+  // Stamped by the server from the session whenever price, currency or gross/net changes.
+  const priceBy = typeof item.properties.priceBy === "string" ? item.properties.priceBy : ""
 
   const [price, setPrice] = useState(initial)
   useEffect(() => setPrice(initial), [initial])
@@ -400,8 +428,35 @@ function PriceRow({
       </div>
 
       <div className="-mt-1 text-[12.5px] text-muted-foreground">
-        {priceDate && t("part.priceEnteredOn", { date: priceDate })}
+        {priceDate &&
+          (priceBy
+            ? t("part.priceEnteredOnBy", { date: priceDate, name: priceBy })
+            : t("part.priceEnteredOn", { date: priceDate }))}
       </div>
+    </>
+  )
+}
+
+
+// Obróbki elementu wykonywanego (properties.processes) — zob. ProcessSelect i ProcessRef.
+function ProcessesField({
+  item,
+  target,
+  disabled,
+  onSave,
+}: {
+  item: Item
+  target: "part" | "assembly"
+  disabled: boolean
+  onSave: (next: ProcessRef[]) => void | Promise<void>
+}) {
+  const { t } = useLanguage()
+  const selected = readProcessRefs(item.properties.processes)
+
+  return (
+    <>
+      <Label>{t("part.processes")}</Label>
+      <ProcessSelect target={target} value={selected} disabled={disabled} onChange={(next) => void onSave(next)} />
     </>
   )
 }

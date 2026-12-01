@@ -4,11 +4,13 @@ import { api } from "@/api/client"
 import { STATUS_LABEL_KEYS, type HistoryEntry, type ItemStatus } from "@/api/types"
 import { Hint } from "@/components/ui/hint"
 import { SectionLabel } from "@/components/ui/section-label"
+import { useProjectLanguages } from "@/features/project-languages/use-project-languages"
+import { describePropertyRemoved, describePropertySet } from "@/features/items/history-values"
 import { useLanguage } from "@/i18n/use-language"
 
 // Historia Części/Złożenia — połączona chronologicznie z kilku źródeł po stronie backendu
 // (utworzenie, zmiany statusu, rewizje z komentarzem, dodanie/usunięcie załącznika,
-// zablokowanie/zwolnienie właściciela). Tylko do odczytu — nie da się tu niczego edytować
+// zablokowanie/zwolnienie właściciela, zmiany nazwy, właściwości i tagów). Tylko do odczytu — nie da się tu niczego edytować
 // ani usunąć.
 function ItemHistoryPanel({
   itemId,
@@ -20,8 +22,10 @@ function ItemHistoryPanel({
   // zmienia, więc bez tego panel nie wiedziałby, kiedy doczytać świeże dane.
   refreshSignal?: number
 }) {
-  const { t } = useLanguage()
+  const { t, language } = useLanguage()
   const [entries, setEntries] = useState<HistoryEntry[]>([])
+  const { languages } = useProjectLanguages()
+  const codeOf = (languageId: number) => languages.find((l) => l.id === languageId)?.code ?? `#${languageId}`
 
   useEffect(() => {
     // Dwie akcje wykonane szybko po sobie (np. blokada, zaraz potem zmiana właściwości)
@@ -43,6 +47,12 @@ function ItemHistoryPanel({
 
   function statusLabel(status: ItemStatus | null): string {
     return status ? t(STATUS_LABEL_KEYS[status]) : "—"
+  }
+
+  // Nazwa elementu bywa długa: linia ma zostać czytelna.
+  function value(text: string | null): string {
+    if (text === null || text === "") return "—"
+    return text.length > 60 ? `${text.slice(0, 57)}…` : text
   }
 
   function describe(entry: HistoryEntry): string {
@@ -68,6 +78,16 @@ function ItemHistoryPanel({
         return t("history.ownerLocked")
       case "owner_released":
         return t("history.ownerReleased")
+      case "name_changed":
+        return t("history.nameChanged", { from: value(entry.oldValue), to: value(entry.newValue) })
+      case "property_set":
+        return describePropertySet(entry.key, entry.oldValue, entry.newValue, t, codeOf)
+      case "property_removed":
+        return describePropertyRemoved(entry.key, entry.oldValue, t, codeOf)
+      case "tag_added":
+        return t("history.tagAdded", { tag: entry.newValue ?? "" })
+      case "tag_removed":
+        return t("history.tagRemoved", { tag: entry.oldValue ?? "" })
     }
   }
 
@@ -86,7 +106,7 @@ function ItemHistoryPanel({
           {entries.map((entry, index) => (
             <li key={index} className="text-[12.5px]">
               <span className="text-muted-foreground">
-                {new Date(entry.at).toLocaleString("pl-PL")}
+                {new Date(entry.at).toLocaleString(language)}
               </span>
               {" — "}
               {describe(entry)}

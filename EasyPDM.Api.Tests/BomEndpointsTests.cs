@@ -113,7 +113,13 @@ public class BomEndpointsTests
         using var client = factory.CreateClient();
         await client.LoginAsync(AdminUsername, AdminPassword);
 
-        var (_, zlozenie1, _, _) = await BuildNestedAssemblyAsync(client);
+        var (_, zlozenie1, zlozenie2, _) = await BuildNestedAssemblyAsync(client);
+        (await client.PatchAsJsonAsync($"/api/items/{zlozenie2}/properties",
+            new { processes = new object[]
+            {
+                new { id = 1, name = "Spawanie", description = "MIG" },
+                new { id = 2, name = "Malowanie", description = (string?)null },
+            } })).EnsureSuccessStatusCode();
 
         var response = await client.GetAsync($"/api/items/{zlozenie1}/bom/csv");
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
@@ -126,11 +132,65 @@ public class BomEndpointsTests
 
         var text = Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
         var lines = text.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
-        Assert.Equal("L.p.;Nazwa;Ilość;Materiał;Norma;Producent;Numer zamówieniowy 1;Numer zamówieniowy 2", lines[0]);
+        // Projekt testowy ma domyślny język dokumentacji (English), więc nagłówki są angielskie.
+        Assert.Equal("No.;Name;Quantity;Material;Standard;Manufacturer;Order number 1;Order number 2;Processes", lines[0]);
 
         // zlozenie2 to L.p. "1" (pierwsze dziecko zlozenie1), czesc2 pod nim to "1.1".
-        Assert.Contains(lines, l => l.StartsWith("1;", StringComparison.Ordinal));
+        // Obróbki stoją w ostatniej kolumnie, po przecinku.
+        Assert.Contains(lines, l => l.StartsWith("1;", StringComparison.Ordinal) && l.EndsWith(";Spawanie (MIG), Malowanie", StringComparison.Ordinal));
         Assert.Contains(lines, l => l.StartsWith("1.1;", StringComparison.Ordinal) && l.Contains("Stal nierdzewna") && l.Contains("ACME"));
+    }
+
+    // Obróbka zapisana z kopią tłumaczeń pokazuje się w CSV w głównym języku projektu; bez
+    // tłumaczenia na ten język (albo starszy wpis bez kopii) -- w wersji domyślnej.
+    [Fact]
+    public async Task Bom_csv_podaje_obrobki_w_glownym_jezyku_projektu()
+    {
+        await using var factory = new EasyPDMWebApplicationFactory();
+        using var client = factory.CreateClient();
+        await client.LoginAsync(AdminUsername, AdminPassword);
+
+        var languages = await client.GetFromJsonAsync<JsonElement>("/api/project-languages");
+        int Lang(string code) => languages.EnumerateArray().Single(l => l.GetProperty("code").GetString() == code).GetProperty("id").GetInt32();
+        var en = Lang("EN");
+        var pl = Lang("PL");
+
+        var (projectId, zlozenie1, zlozenie2, _) = await BuildNestedAssemblyAsync(client);
+        (await client.PatchAsJsonAsync($"/api/items/{zlozenie2}/properties",
+            new { processes = new object[]
+            {
+                new { id = 1, name = "Welding", description = "MIG", texts = new object[]
+                {
+                    new { languageId = en, name = "Welding", description = "MIG" },
+                    new { languageId = pl, name = "Spawanie", description = "MIG" },
+                } },
+                new { id = 2, name = "Painting", description = (string?)null, texts = new object[]
+                {
+                    new { languageId = en, name = "Painting", description = (string?)null },
+                } },
+            } })).EnsureSuccessStatusCode();
+
+        async Task<string> ProcessesCellAsync()
+        {
+            var bytes = await client.GetByteArrayAsync($"/api/items/{zlozenie1}/bom/csv");
+            var lines = Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3).Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+            return lines.Single(l => l.StartsWith("1;", StringComparison.Ordinal)).Split(';').Last();
+        }
+
+        Assert.Equal("Welding (MIG), Painting", await ProcessesCellAsync());
+
+        (await client.PatchAsJsonAsync($"/api/projects/{projectId}/languages",
+            new { mainLanguageId = pl, multilingual = false })).EnsureSuccessStatusCode();
+        Assert.Equal("Spawanie (MIG), Painting", await ProcessesCellAsync());
+
+        // Nagłówki idą za językiem projektu: po polsku w obu eksportach.
+        async Task<string> HeaderAsync(string path)
+        {
+            var bytes = await client.GetByteArrayAsync($"/api/items/{zlozenie1}/{path}");
+            return Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3).Split("\r\n")[0];
+        }
+        Assert.Equal("L.p.;Nazwa;Ilość;Materiał;Norma;Producent;Numer zamówieniowy 1;Numer zamówieniowy 2;Obróbka", await HeaderAsync("bom/csv"));
+        Assert.Equal("Nazwa;Ilość łącznie;Materiał;Norma;Producent;Numer zamówieniowy 1;Numer zamówieniowy 2;Obróbka", await HeaderAsync("bom/aggregated-csv"));
     }
 
     [Fact]

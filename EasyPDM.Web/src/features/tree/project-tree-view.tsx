@@ -20,7 +20,7 @@ import {
 } from "@/components/ui/select"
 import { ResizeHandle } from "@/components/ui/resize-handle"
 import { AddTagRow } from "@/features/tags/add-tag-row"
-import { DocumentationDialog } from "@/features/items/documentation-dialog"
+import { DocumentationDialog, ItemDocumentationDialog } from "@/features/items/documentation-dialog"
 import { ClientVerificationDialog } from "@/features/items/client-verification-dialog"
 import { ItemDetailPanel } from "@/features/items/item-detail-panel"
 import { useClientVerifications } from "@/features/items/use-client-verifications"
@@ -40,15 +40,23 @@ type Selection = { kind: "project" } | { kind: "item"; id: string; parentId: str
 function ProjectTreeView({
   project,
   isAdmin,
+  allTags,
   onTagsRefetch,
   onProjectUpdated,
   onProjectDeleted,
+  openItemId,
+  onOpenItemConsumed,
 }: {
   project: Project
   isAdmin: boolean
+  // Every tag in use, suggested when adding a tag to an item.
+  allTags: string[]
   onTagsRefetch: () => void | Promise<void>
   onProjectUpdated: () => void | Promise<void>
   onProjectDeleted: () => void | Promise<void>
+  // An item to select on arrival (e.g. an assembly picked in "My work"); consumed once shown.
+  openItemId?: string | null
+  onOpenItemConsumed?: () => void
 }) {
   const { t } = useLanguage()
   const tree = useProjectTree(project.id)
@@ -57,7 +65,15 @@ function ProjectTreeView({
   const [verifyingItemId, setVerifyingItemId] = useState<string | null>(null)
   // Domyślnie zaznaczony jest sam projekt — to teraz pierwsza (i zawsze widoczna) pozycja
   // w strukturze, więc naturalnie jest tym, co widać po wejściu w projekt.
-  const [selection, setSelection] = useState<Selection>({ kind: "project" })
+  const [selection, setSelection] = useState<Selection>(
+    openItemId ? { kind: "item", id: openItemId, parentId: undefined } : { kind: "project" }
+  )
+  useEffect(() => {
+    if (!openItemId) return
+    setSelection({ kind: "item", id: openItemId, parentId: undefined })
+    onOpenItemConsumed?.()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openItemId])
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [deletingPending, setDeletingPending] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
@@ -136,12 +152,14 @@ function ProjectTreeView({
     }
   }
 
-  // Jeśli wybrany element zniknął z drzewka (np. go usunięto), wracamy do projektu.
+  // Jeśli wybrany element zniknął z drzewka (np. go usunięto), wracamy do projektu. Not while the
+  // tree is still loading: an item to open on arrival (openItemId) is not in it yet.
   useEffect(() => {
+    if (tree.loading) return
     if (selection.kind === "item" && !tree.itemsById.has(selection.id)) {
       setSelection({ kind: "project" })
     }
-  }, [selection, tree.itemsById])
+  }, [selection, tree.itemsById, tree.loading])
 
   // Analogicznie dla zaznaczenia masowego — elementy usunięte gdzie indziej znikają z Setu.
   useEffect(() => {
@@ -506,14 +524,13 @@ function ProjectTreeView({
               </Button>
             )}
             {(selectedItem.itemType === "part" || selectedItem.itemType === "assembly") && (
-              <DocumentationDialog
+              <ItemDocumentationDialog
+                item={selectedItem}
                 trigger={
                   <Button size="sm" variant="outline">
                     {t("documentation.button")}
                   </Button>
                 }
-                fetchExtensions={() => api.getItemDocumentationExtensions(selectedItem.id)}
-                buildDownloadUrl={(extensions) => api.itemDocumentationUrl(selectedItem.id, extensions)}
               />
             )}
             {isAdmin && (
@@ -558,15 +575,18 @@ function ProjectTreeView({
 
         <ResizeHandle onMouseDown={startResize} />
 
-        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto rounded-xl bg-card p-4 ring-1 ring-foreground/10">
+        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
           {selectedItem ? (
             <ItemDetailPanel
               key={selectedItem.id}
               item={selectedItem}
               projectName={project.name}
+              documentationLanguageId={project.mainLanguageId}
+              documentationLanguageIds={project.multilingual ? project.languageIds : undefined}
               childEntries={tree.childrenOf(selectedItem.id)}
               onSelectChild={(childId, parentId) => setSelection({ kind: "item", id: childId, parentId })}
               onItemsRefetch={tree.refetch}
+              allTags={allTags}
               onTagsRefetch={onTagsRefetch}
               clientVerification={clientVerifications.get(selectedItem.id) ?? null}
               // Akcje (usuń ze struktury/duplikuj/dokumentacja/usuń całkowicie) renderowane

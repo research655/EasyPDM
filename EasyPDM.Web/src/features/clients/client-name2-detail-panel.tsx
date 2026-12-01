@@ -10,14 +10,16 @@ import { Hint } from "@/components/ui/hint"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { SectionLabel } from "@/components/ui/section-label"
+import { ClientProjectsList } from "@/features/clients/client-projects-list"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { ContactDialog } from "@/features/clients/client-contact-dialog"
 import { ClientFileSearch } from "@/features/clients/client-file-search"
 import { ClientFileTree } from "@/features/clients/client-file-tree"
+import { useCatalogEditable } from "@/features/settings/catalog-editable-context"
 import { useLanguage } from "@/i18n/use-language"
 
-// Szczegóły JEDNEJ Nazwy 2 -- odpowiednik client-detail-panel.tsx, ale bez sekcji Projekty
-// (poza zakresem: Nazwa 2 to wariant handlowy klienta, nie osobny byt spięty z projektami).
+// Szczegóły JEDNEJ Nazwy 2 -- odpowiednik client-detail-panel.tsx, z projektami, w których
+// wybrano tę Nazwę 2 (projects.client_name2_id), tak jak klient ma swoje.
 // Przycisk usunięcia jest tu, w tym samym miejscu co u klienta (nagłówek, po prawej) --
 // zamiast przy wierszu w liście po lewej, żeby nie trzeba było wchodzić w szczegóły, żeby
 // zobaczyć, co dokładnie się usuwa. Kluczowa różnica, powtórzona zarówno dla kontaktów jak
@@ -30,13 +32,16 @@ function ClientName2DetailPanel({
   name2Id,
   onClientsRefetch,
   onDeleted,
+  onNavigateToProject,
 }: {
   clientId: number
   name2Id: number
   onClientsRefetch: () => void | Promise<void>
   onDeleted: () => void
+  onNavigateToProject?: (id: string) => void
 }) {
   const { t } = useLanguage()
+  const editable = useCatalogEditable()
   const [detail, setDetail] = useState<ClientName2Detail | null>(null)
   const [parentClientName, setParentClientName] = useState("")
   const [parentContacts, setParentContacts] = useState<ClientContact[]>([])
@@ -138,37 +143,57 @@ function ClientName2DetailPanel({
           <div className="text-[15px] text-muted-foreground">
             {t("client.parentClientLabel")}: {parentClientName}
           </div>
-          <Input
-            value={name2}
-            onChange={(e) => setName2(e.target.value)}
-            onBlur={save}
-            className="text-[15px] font-semibold"
-            placeholder={t("client.name2Label")}
-          />
-          <div className="flex flex-col gap-1">
-            <Label htmlFor="client-name2-location">{t("client.locationLabel")}</Label>
-            <Input
-              id="client-name2-location"
-              value={location}
-              onChange={(e) => setLocation(e.target.value)}
-              onBlur={save}
-              placeholder={t("client.locationPlaceholder")}
-            />
-          </div>
+          {editable ? (
+            <>
+              <Input
+                value={name2}
+                onChange={(e) => setName2(e.target.value)}
+                onBlur={save}
+                className="text-[15px] font-semibold"
+                placeholder={t("client.name2Label")}
+              />
+              <div className="flex flex-col gap-1">
+                <Label htmlFor="client-name2-location">{t("client.locationLabel")}</Label>
+                <Input
+                  id="client-name2-location"
+                  value={location}
+                  onChange={(e) => setLocation(e.target.value)}
+                  onBlur={save}
+                  placeholder={t("client.locationPlaceholder")}
+                />
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="text-[15px] font-semibold">{detail.name2}</div>
+              <div className="flex flex-col gap-1">
+                <Label>{t("client.locationLabel")}</Label>
+                <div className="text-sm">{detail.location || "—"}</div>
+              </div>
+            </>
+          )}
           <FormError>{nameError}</FormError>
         </div>
-        <Button
-          size="sm"
-          variant="destructive"
-          aria-label={t("client.deleteName2Aria")}
-          onClick={() => {
-            setDeleteError(null)
-            setConfirmingDelete(true)
-          }}
-        >
-          {t("common.delete")}
-        </Button>
+        {editable && (
+          <Button
+            size="sm"
+            variant="destructive"
+            aria-label={t("client.deleteName2Aria")}
+            onClick={() => {
+              setDeleteError(null)
+              setConfirmingDelete(true)
+            }}
+          >
+            {t("common.delete")}
+          </Button>
+        )}
       </div>
+
+      <ClientProjectsList
+        projects={detail.projects}
+        emptyHint={t("client.noProjectsName2")}
+        onNavigateToProject={onNavigateToProject}
+      />
 
       {/* Odziedziczone z klienta-rodzica -- tylko do odczytu z tego poziomu (edycja i
           dodawanie nadal wyłącznie w panelu samego klienta). */}
@@ -206,19 +231,21 @@ function ClientName2DetailPanel({
       <div>
         <div className="mb-1 flex items-center justify-between">
           <SectionLabel>{t("client.ownContactsLabel", { name2: detail.name2 })}</SectionLabel>
-          <ContactDialog
-            trigger={
-              <Button size="sm" variant="secondary">
-                {t("client.addContactButton")}
-              </Button>
-            }
-            title={t("client.addContactTitle")}
-            confirmLabel={t("common.add")}
-            onSubmit={async (body) => {
-              await api.addClientName2Contact(clientId, name2Id, body)
-              await refetch()
-            }}
-          />
+          {editable && (
+            <ContactDialog
+              trigger={
+                <Button size="sm" variant="secondary">
+                  {t("client.addContactButton")}
+                </Button>
+              }
+              title={t("client.addContactTitle")}
+              confirmLabel={t("common.add")}
+              onSubmit={async (body) => {
+                await api.addClientName2Contact(clientId, name2Id, body)
+                await refetch()
+              }}
+            />
+          )}
         </div>
 
         {detail.contacts.length > 0 ? (
@@ -240,30 +267,32 @@ function ClientName2DetailPanel({
                   <TableCell>{c.phone || "-"}</TableCell>
                   <TableCell>{c.email || "-"}</TableCell>
                   <TableCell>
-                    <div className="flex items-center gap-0.5">
-                      <ContactDialog
-                        trigger={
-                          <Button size="icon-xs" variant="ghost" aria-label={t("client.editContactAria")}>
-                            <Pencil className="size-3.5 text-muted-foreground" />
-                          </Button>
-                        }
-                        title={t("client.editContactTitle")}
-                        confirmLabel={t("common.save")}
-                        initial={c}
-                        onSubmit={async (body) => {
-                          await api.updateClientName2Contact(clientId, name2Id, c.id, body)
-                          await refetch()
-                        }}
-                      />
-                      <Button
-                        size="icon-xs"
-                        variant="ghost"
-                        aria-label={t("client.deleteContactAria")}
-                        onClick={() => setConfirmingDeleteContactId(c.id)}
-                      >
-                        <Trash2 className="size-3.5 text-muted-foreground" />
-                      </Button>
-                    </div>
+                    {editable && (
+                      <div className="flex items-center gap-0.5">
+                        <ContactDialog
+                          trigger={
+                            <Button size="icon-xs" variant="ghost" aria-label={t("client.editContactAria")}>
+                              <Pencil className="size-3.5 text-muted-foreground" />
+                            </Button>
+                          }
+                          title={t("client.editContactTitle")}
+                          confirmLabel={t("common.save")}
+                          initial={c}
+                          onSubmit={async (body) => {
+                            await api.updateClientName2Contact(clientId, name2Id, c.id, body)
+                            await refetch()
+                          }}
+                        />
+                        <Button
+                          size="icon-xs"
+                          variant="ghost"
+                          aria-label={t("client.deleteContactAria")}
+                          onClick={() => setConfirmingDeleteContactId(c.id)}
+                        >
+                          <Trash2 className="size-3.5 text-muted-foreground" />
+                        </Button>
+                      </div>
+                    )}
                   </TableCell>
                 </TableRow>
               ))}

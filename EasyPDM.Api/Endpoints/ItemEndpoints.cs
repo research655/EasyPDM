@@ -4,7 +4,7 @@ using Npgsql;
 
 static class ItemEndpoints
 {
-    public static void MapItemEndpoints(this WebApplication app, string connectionString, StorageSettings storage, CreateTicketStore createTicketStore, DrawingTicketStore drawingTicketStore)
+    public static void MapItemEndpoints(this WebApplication app, string connectionString, StorageSettings storage, CreateTicketStore createTicketStore, DrawingTicketStore drawingTicketStore, UploadPolicy uploads)
     {
         // GET /api/create-tickets/{ticket} — odpytywane przez makro CAD po otwarciu
         // przeglądarki (zob. Ticket w POST /nodes poniżej): "pending" dopóki przeglądarka nie
@@ -46,9 +46,9 @@ static class ItemEndpoints
         {
             var info = await GetItemTypeAndStatus(connectionString, body.ItemId);
             if (info is null)
-                return Results.NotFound("Element nie istnieje.");
+                return Results.NotFound("The item does not exist.");
             if (info.Value.ItemType != "part" && info.Value.ItemType != "assembly")
-                return Results.BadRequest("Można dograć plik tylko do Części albo Złożenia.");
+                return Results.BadRequest("A file can only be added to a part or an assembly.");
 
             await using var conn = new NpgsqlConnection(connectionString);
             await conn.OpenAsync();
@@ -93,9 +93,9 @@ static class ItemEndpoints
         {
             var info = await GetItemTypeAndStatus(connectionString, body.ItemId);
             if (info is null)
-                return Results.NotFound("Element nie istnieje.");
+                return Results.NotFound("The item does not exist.");
             if (info.Value.ItemType != "part" && info.Value.ItemType != "assembly")
-                return Results.BadRequest("Rysunek można podpiąć tylko do Części albo Złożenia.");
+                return Results.BadRequest("A drawing can only be attached to a part or an assembly.");
 
             await using var conn = new NpgsqlConnection(connectionString);
             await conn.OpenAsync();
@@ -114,12 +114,14 @@ static class ItemEndpoints
         app.MapPost("/api/projects/{projectId:guid}/items", async (Guid projectId, HttpRequest request, HttpContext ctx) =>
         {
             if (!request.HasFormContentType)
-                return Results.BadRequest("Oczekiwano danych multipart/form-data.");
+                return Results.BadRequest("Expected multipart/form-data.");
 
             var form = await request.ReadFormAsync();
             var file = form.Files.GetFile("file");
             if (file is null || file.Length == 0)
-                return Results.BadRequest("Brak pliku w polu 'file'.");
+                return Results.BadRequest("No file in the 'file' field.");
+            if (uploads.Check(file) is { } refused)
+                return refused;
 
             Guid? parentId = null;
             if (form.TryGetValue("parentId", out var parentIdValue) && !string.IsNullOrWhiteSpace(parentIdValue))
@@ -136,7 +138,7 @@ static class ItemEndpoints
             {
                 checkCmd.Parameters.AddWithValue("id", projectId);
                 if (await checkCmd.ExecuteScalarAsync() is null)
-                    return Results.NotFound("Projekt nie istnieje.");
+                    return Results.NotFound("The project does not exist.");
             }
 
             if (!await HasProjectAccessAsync(conn, ctx, projectId))
@@ -146,9 +148,9 @@ static class ItemEndpoints
             {
                 var parentInfo = await GetItemTypeAndStatus(connectionString, parentId.Value);
                 if (parentInfo is null)
-                    return Results.NotFound("Element nadrzędny nie istnieje.");
+                    return Results.NotFound("The parent item does not exist.");
                 if (!IsChildTypeAllowed(parentInfo.Value.ItemType, "file"))
-                    return Results.BadRequest("Do tego elementu nie można nic dodać w strukturze.");
+                    return Results.BadRequest("Nothing can be added under this item in the structure.");
                 // Rodzic zablokowany przez innego właściciela nie może dostać nowego dziecka —
                 // ta sama reguła co dla dopięcia JUŻ ISTNIEJĄCEGO elementu (POST .../children).
                 // W praktyce rodzicem "file" może tu być tylko folder (IsChildTypeAllowed), a
@@ -260,12 +262,14 @@ static class ItemEndpoints
         async Task<IResult> CreateNodeAsync(Guid? projectId, CreateNodeRequest body, HttpContext ctx)
         {
             if (string.IsNullOrWhiteSpace(body.Name))
-                return Results.BadRequest("Nazwa jest wymagana.");
+                return Results.BadRequest("A name is required.");
             if (body.ItemType != "folder" && body.ItemType != "part" && body.ItemType != "file" && body.ItemType != "assembly")
-                return Results.BadRequest("Nieprawidłowy typ elementu — dozwolone: 'folder', 'part', 'file', 'assembly'.");
+                return Results.BadRequest("Invalid item type — allowed: 'folder', 'part', 'file', 'assembly'.");
+            if (body.Properties.HasValue && ItemPropertyShapes.Validate(body.Properties.Value) is { } shapeError)
+                return Results.BadRequest(shapeError);
 
             // sparkCAD vault number (V1). Only made items carry one; the database refuses a number
-            // it did not issue or one already used (migration 060), this only gives a clear answer
+            // it did not issue or one already used (migration 087), this only gives a clear answer
             // for input that can never be valid.
             var partNumber = body.PartNumber;
             if (partNumber is not null)
@@ -284,7 +288,7 @@ static class ItemEndpoints
                 await using var checkCmd = new NpgsqlCommand("SELECT 1 FROM projects WHERE id = @id;", conn);
                 checkCmd.Parameters.AddWithValue("id", projectId.Value);
                 if (await checkCmd.ExecuteScalarAsync() is null)
-                    return Results.NotFound("Projekt nie istnieje.");
+                    return Results.NotFound("The project does not exist.");
             }
 
             if (!await HasProjectAccessAsync(conn, ctx, projectId))
@@ -296,9 +300,16 @@ static class ItemEndpoints
             {
                 var parentInfo = await GetItemTypeAndStatus(connectionString, body.ParentId.Value);
                 if (parentInfo is null)
-                    return Results.NotFound("Element nadrzędny nie istnieje.");
+                    return Results.NotFound("The parent item does not exist.");
                 if (!IsChildTypeAllowed(parentInfo.Value.ItemType, body.ItemType))
-                    return Results.BadRequest("Do tego elementu nie można nic dodać w strukturze.");
+                    return Results.BadRequest("Nothing can be added under this item in the structure.");
+                // Dostęp do projektu RODZICA, nie tylko docelowego. Wcześniej sprawdzany był tylko
+                // projekt nowego elementu, więc POST /api/nodes (element bez projektu, który
+                // przechodzi to sprawdzenie zawsze) z parentId dopisywał pozycję do BOM-u złożenia w
+                // projekcie, do którego użytkownik nie ma dostępu. Ta sama reguła co przy dopięciu
+                // istniejącego elementu (POST .../children sprawdza oba projekty).
+                if (!await HasProjectAccessAsync(conn, ctx, parentInfo.Value.ProjectId))
+                    return ProjectAccessForbidden();
                 // Rodzic zablokowany przez innego właściciela nie może dostać nowego dziecka —
                 // ta sama reguła co dla dopięcia JUŻ ISTNIEJĄCEGO elementu (POST .../children,
                 // StructureEndpoints.cs). Bez tego dowolny użytkownik z dostępem do projektu
@@ -307,6 +318,8 @@ static class ItemEndpoints
                 // była poprawnie blokowana.
                 if (!CanEditOwnerLocked(user.Id, parentInfo.Value.OwnerId, parentInfo.Value.OwnerLocked))
                     return OwnerLockedForbidden();
+                if (IsLocked(parentInfo.Value.ItemType, parentInfo.Value.Status))
+                    return StructureEndpoints.StructureLocked();
             }
 
             var itemId = Guid.NewGuid();
@@ -354,8 +367,12 @@ static class ItemEndpoints
                 )
                 RETURNING item_number, item_number_prefix, item_number_digits, item_number_with_name;
                 """;
-            await using var insertCmd = new NpgsqlCommand(insertSql, conn);
-            insertCmd.Parameters.AddWithValue("partNumber", (object?)partNumber ?? DBNull.Value);
+            // Element, wpis w katalogu materiałów i relacja z rodzicem powstają razem albo wcale.
+            // Bez transakcji błąd przy relacji (np. rodzic usunięty w międzyczasie) zostawiał
+            // element z show_in_tree = false i bez rodzica -- niewidoczny w drzewie projektu,
+            // a z zajętym numerem.
+            await using var tx = await conn.BeginTransactionAsync();
+            await using var insertCmd = new NpgsqlCommand(insertSql, conn, tx);
             insertCmd.Parameters.AddWithValue("id", itemId);
             insertCmd.Parameters.AddWithValue("projectId", (object?)projectId ?? DBNull.Value);
             insertCmd.Parameters.AddWithValue("itemType", body.ItemType);
@@ -364,6 +381,7 @@ static class ItemEndpoints
             insertCmd.Parameters.AddWithValue("ownerId", user.Id);
             insertCmd.Parameters.AddWithValue("rodzaj", (object?)rodzaj ?? DBNull.Value);
             insertCmd.Parameters.AddWithValue("showInTree", body.ParentId is null);
+            insertCmd.Parameters.AddWithValue("partNumber", (object?)partNumber ?? DBNull.Value);
 
             NpgsqlDataReader reader;
             try
@@ -385,7 +403,7 @@ static class ItemEndpoints
             // wtedy katalog może go jeszcze nie znać -- zob. MaterialCatalog. Po utworzeniu, bo
             // wpis w katalogu ma sens tylko dla elementu, który naprawdę powstał.
             if (body.Properties.HasValue)
-                await MaterialCatalog.EnsureFromPropertiesAsync(body.Properties.Value, conn);
+                await MaterialCatalog.EnsureFromPropertiesAsync(body.Properties.Value, conn, tx);
 
             if (body.ParentId is not null)
             {
@@ -396,11 +414,22 @@ static class ItemEndpoints
                         @parentId, @childId, 1,
                         COALESCE((SELECT MAX(position) FROM item_relations WHERE parent_id = @parentId), 0) + 1
                     );
-                    """, conn);
+                    """, conn, tx);
                 relCmd.Parameters.AddWithValue("parentId", body.ParentId.Value);
                 relCmd.Parameters.AddWithValue("childId", itemId);
-                await relCmd.ExecuteNonQueryAsync();
+                try
+                {
+                    await relCmd.ExecuteNonQueryAsync();
+                }
+                catch (PostgresException ex) when (ex.SqlState == "23503")
+                {
+                    // Rodzic zniknął między sprawdzeniem a zapisem -- transakcja wycofuje też
+                    // sam element, więc nie zostaje po nim żaden ślad.
+                    return Results.NotFound("The parent item does not exist.");
+                }
             }
+
+            await tx.CommitAsync();
 
             // Zamyka pętlę dla makra CAD, które otworzyło przeglądarkę i teraz odpytuje
             // GET /create-tickets/{ticket} — zob. CreateTicketStore.cs. Czysto addytywne,
@@ -456,7 +485,7 @@ static class ItemEndpoints
             if (info is null)
                 return Results.NotFound();
             if (info.Value.ItemType != "part" && info.Value.ItemType != "assembly")
-                return Results.BadRequest("Duplikować można tylko Części i Złożenia.");
+                return Results.BadRequest("Only parts and assemblies can be duplicated.");
             var currentUser = (CurrentUser)ctx.Items["CurrentUser"]!;
 
             await using var conn = new NpgsqlConnection(connectionString);
@@ -569,7 +598,7 @@ static class ItemEndpoints
                     return Results.NotFound();
 
                 if (reader.IsDBNull(0))
-                    return Results.BadRequest("Ten element nie ma przypisanego pliku.");
+                    return Results.BadRequest("This item has no file.");
 
                 path = reader.GetString(0);
                 fileName = reader.GetString(1);
@@ -578,20 +607,22 @@ static class ItemEndpoints
             // Odczyt pliku elementu — świadomie otwarty dla KAŻDEGO zalogowanego użytkownika,
             // zob. GET /api/items niżej.
             if (!File.Exists(path))
-                return Results.NotFound("Plik zniknął z magazynu na dysku serwera.");
+                return Results.NotFound("The file is missing from the server's storage.");
 
             return Results.File(path, "application/octet-stream", fileName);
         });
 
         // ============================================================
-        // GET /api/items?search=&tag=&projectId=
-        // Lista elementów z opcjonalnym filtrem po nazwie/właściwościach, tagu i projekcie.
+        // GET /api/items?search=&tag=&tag=&projectId=
+        // Lista elementów z opcjonalnym filtrem po nazwie/właściwościach, tagach i projekcie.
+        // "tag" może wystąpić kilka razy: element musi mieć WSZYSTKIE podane tagi -- tak samo
+        // jak pozostałe filtry, kolejny tag zawęża wynik, a nie go poszerza.
         // Świadomie otwarta dla KAŻDEGO zalogowanego użytkownika, niezależnie od przypisania
         // do projektu (project_users) — ograniczenia project_users dotyczą pracy w konkretnym
         // projekcie (jego drzewa/struktury) i zapisów, nie samego globalnego odczytu/
         // wyszukiwania elementów ("Cała baza" ma być czytelna dla wszystkich).
         // ============================================================
-        app.MapGet("/api/items", async (string? search, string? tag, Guid? projectId, HttpContext ctx) =>
+        app.MapGet("/api/items", async (string? search, string[]? tag, Guid? projectId, int? limit, HttpContext ctx) =>
         {
             await using var conn = new NpgsqlConnection(connectionString);
             await conn.OpenAsync();
@@ -612,20 +643,35 @@ static class ItemEndpoints
                 FROM items i
                 LEFT JOIN users u ON u.id = i.owner_id
                 WHERE (@search::text IS NULL OR i.file_name ILIKE '%' || @search || '%'
-                                               OR i.properties::text ILIKE '%' || @search || '%'
+                                               -- Po WARTOŚCIACH tekstowych właściwości, także zagnieżdżonych
+                                               -- (obróbki, tłumaczenia). Dawniej szukało w całym JSON-ie jako
+                                               -- tekście, więc "name", "text" czy "rodzaj" trafiały w nazwy
+                                               -- kluczy i zwracały prawie każdy element.
+                                               OR EXISTS (SELECT 1 FROM jsonb_path_query(COALESCE(i.properties, '{}'::jsonb), 'strict $.**') v
+                                                          WHERE jsonb_typeof(v) = 'string' AND v #>> '{}' ILIKE '%' || @search || '%')
                                                OR (COALESCE(i.item_number_prefix, '') || i.item_number::text) ILIKE '%' || @search || '%')
-                  AND (@tag::text IS NULL OR EXISTS (
-                        SELECT 1 FROM item_tags it
+                  AND (cardinality(@tags) = 0 OR (
+                        SELECT count(DISTINCT t.name) FROM item_tags it
                         JOIN tags t ON t.id = it.tag_id
-                        WHERE it.item_id = i.id AND t.name = @tag))
+                        WHERE it.item_id = i.id AND t.name = ANY(@tags)) = cardinality(@tags))
                   AND (@projectId::uuid IS NULL OR i.project_id = @projectId)
-                ORDER BY i.file_name;
+                ORDER BY i.file_name
+                LIMIT @limitPlusOne;
                 """;
 
             await using var cmd = new NpgsqlCommand(sql, conn);
             cmd.Parameters.AddWithValue("search", (object?)search ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("tag", (object?)tag ?? DBNull.Value);
+            // Bez duplikatów: "count(DISTINCT ...) = cardinality" wymaga, żeby każdy tag był raz.
+            var tags = (tag ?? Array.Empty<string>()).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().ToArray();
+            cmd.Parameters.AddWithValue("tags", tags);
             cmd.Parameters.AddWithValue("projectId", (object?)projectId ?? DBNull.Value);
+            // limit (opcjonalny) — "Cała baza" prosi o pierwsze N pasujących, żeby duża baza nie
+            // ładowała się w całości; jeden wiersz więcej mówi, czy coś zostało pominięte. Bez
+            // limitu (makra CAD, listy wyboru) wynik jest pełny jak dotąd. LIMIT NULL = bez limitu.
+            cmd.Parameters.Add(new NpgsqlParameter("limitPlusOne", NpgsqlTypes.NpgsqlDbType.Integer)
+            {
+                Value = limit is > 0 ? limit.Value + 1 : DBNull.Value,
+            });
 
             var items = new List<Dictionary<string, object?>>();
             var ids = new List<Guid>();
@@ -656,6 +702,9 @@ static class ItemEndpoints
                         // Czy rodzaju elementu nie da się już zmienić: ma plik w którymś z czterech
                         // wyróżnionych pól, a te noszą jego numer w nazwie (zob. PropertyEndpoints).
                         ["kindLocked"] = reader.GetBoolean(18),
+                    // Nazwy też nie: wchodzi do nazwy tych plików, chyba że element powstał bez
+                    // nazwy w nazwie rekordu (zob. PATCH /name).
+                    ["nameLocked"] = reader.GetBoolean(18) && (reader.IsDBNull(19) || reader.GetBoolean(19)),
                         // Pełna nazwa rekordu z serwera: numer i -- zależnie od ustawienia zamrożonego
                         // na elemencie -- nazwa w nawiasie. Klienci jej nie składają (zob. ItemNumbering).
                         ["recordName"] = ItemNumbering.RecordName(
@@ -691,6 +740,13 @@ static class ItemEndpoints
                     var id = (Guid)item["id"]!;
                     item["tags"] = tagsByItem.TryGetValue(id, out var t) ? t : new List<string>();
                 }
+            }
+
+            if (limit is > 0 && items.Count > limit.Value)
+            {
+                items.RemoveRange(limit.Value, items.Count - limit.Value);
+                ids.RemoveRange(limit.Value, ids.Count - limit.Value);
+                ctx.Response.Headers["X-Truncated"] = "true";
             }
 
             return Results.Ok(items);
@@ -754,6 +810,9 @@ static class ItemEndpoints
                     // Czy rodzaju elementu nie da się już zmienić: ma plik w którymś z czterech
                     // wyróżnionych pól, a te noszą jego numer w nazwie (zob. PropertyEndpoints).
                     ["kindLocked"] = reader.GetBoolean(18),
+                    // Nazwy też nie: wchodzi do nazwy tych plików, chyba że element powstał bez
+                    // nazwy w nazwie rekordu (zob. PATCH /name).
+                    ["nameLocked"] = reader.GetBoolean(18) && (reader.IsDBNull(19) || reader.GetBoolean(19)),
                     // Pełna nazwa rekordu z serwera: numer i -- zależnie od ustawienia zamrożonego
                     // na elemencie -- nazwa w nawiasie. Klienci jej nie składają (zob. ItemNumbering).
                     ["recordName"] = ItemNumbering.RecordName(
@@ -829,6 +888,9 @@ static class ItemEndpoints
                     // Czy rodzaju elementu nie da się już zmienić: ma plik w którymś z czterech
                     // wyróżnionych pól, a te noszą jego numer w nazwie (zob. PropertyEndpoints).
                     ["kindLocked"] = reader.GetBoolean(18),
+                    // Nazwy też nie: wchodzi do nazwy tych plików, chyba że element powstał bez
+                    // nazwy w nazwie rekordu (zob. PATCH /name).
+                    ["nameLocked"] = reader.GetBoolean(18) && (reader.IsDBNull(19) || reader.GetBoolean(19)),
                     // Pełna nazwa rekordu z serwera: numer i -- zależnie od ustawienia zamrożonego
                     // na elemencie -- nazwa w nawiasie. Klienci jej nie składają (zob. ItemNumbering).
                     ["recordName"] = ItemNumbering.RecordName(
@@ -862,7 +924,7 @@ static class ItemEndpoints
         app.MapPatch("/api/items/{id:guid}/name", async (Guid id, RenameRequest body, HttpContext ctx) =>
         {
             if (string.IsNullOrWhiteSpace(body.Name))
-                return Results.BadRequest("Nazwa nie może być pusta.");
+                return Results.BadRequest("The name cannot be empty.");
 
             var info = await GetItemTypeAndStatus(connectionString, id);
             if (info is null)
@@ -875,16 +937,63 @@ static class ItemEndpoints
                 return ProjectAccessForbidden();
 
             if (IsLocked(info.Value.ItemType, info.Value.Status))
-                return Results.BadRequest("Nazwę można zmieniać tylko w statusie 'W pracy'.");
+                return Results.BadRequest("The name can only be changed while the item is In progress.");
             var user = (CurrentUser)ctx.Items["CurrentUser"]!;
             if (!CanEditOwnerLocked(user.Id, info.Value.OwnerId, info.Value.OwnerLocked))
                 return OwnerLockedForbidden();
 
-            const string sql = "UPDATE items SET file_name = @name WHERE id = @id;";
+            // Ta sama zasada co przy rodzaju (zob. PropertyEndpoints): makro CAD buduje nazwę
+            // pliku z nazwy rekordu, "C0005(płyta).A.sldprt", więc gdy element ma już plik w
+            // którymś z wyróżnionych pól, nowa nazwa rozjechałaby się z plikiem na dysku i z
+            // tym, czego szukają makra. Wyjątek: element utworzony bez nazwy w nazwie rekordu
+            // ("C0005.A.sldprt") -- tam nazwa nie wchodzi do pliku i zmiana niczego nie psuje.
+            // Tylko RZECZYWISTA zmiana jest odrzucana, jak przy rodzaju.
+            if (info.Value.ItemType is "part" or "assembly")
+            {
+                await using var nameCmd = new NpgsqlCommand(
+                    "SELECT file_name, COALESCE(item_number_with_name, true) FROM items WHERE id = @id;", conn);
+                nameCmd.Parameters.AddWithValue("id", id);
+                await using var nameReader = await nameCmd.ExecuteReaderAsync();
+                var nameInFile = false;
+                var currentName = "";
+                if (await nameReader.ReadAsync())
+                {
+                    currentName = nameReader.GetString(0);
+                    nameInFile = nameReader.GetBoolean(1);
+                }
+                await nameReader.CloseAsync();
+                if (nameInFile && currentName != body.Name.Trim() && await PropertyEndpoints.HasNamedFileAsync(conn, id))
+                    return Results.BadRequest(
+                        "The name cannot be changed — the item already has a file in one of the dedicated slots " +
+                        "(CAD, drawing, PDF, 3D model), and those file names contain its name.");
+            }
+
+            // Tłumaczenia nazwy (properties.nameTexts) tłumaczą DOTYCHCZASOWĄ nazwę -- po jej zmianie
+            // "Wspornik" nosiłby dalej angielskie "Cube" po "Kostce". Znikają razem ze starą nazwą;
+            // ta sama nazwa przysłana ponownie niczego nie rusza.
+            // Jedno zapytanie, więc zmiana nazwy i jej wpis w historii lądują razem. "old" czyta
+            // nazwę sprzed UPDATE tego samego zapytania; ta sama nazwa nie dodaje wpisu.
+            const string sql = """
+                WITH old AS (SELECT id, file_name FROM items WHERE id = @id),
+                renamed AS (
+                    UPDATE items SET
+                        properties = CASE WHEN file_name IS DISTINCT FROM @name THEN properties - 'nameTexts' ELSE properties END,
+                        file_name = @name
+                    WHERE id = @id
+                    RETURNING id
+                ),
+                logged AS (
+                    INSERT INTO item_change_history (item_id, change, old_value, new_value, user_id)
+                    SELECT old.id, 'name', old.file_name, @name, @userId FROM old
+                    WHERE old.file_name IS DISTINCT FROM @name
+                )
+                SELECT count(*) FROM renamed;
+                """;
             await using var cmd = new NpgsqlCommand(sql, conn);
             cmd.Parameters.AddWithValue("id", id);
             cmd.Parameters.AddWithValue("name", body.Name.Trim());
-            var affected = await cmd.ExecuteNonQueryAsync();
+            cmd.Parameters.AddWithValue("userId", user.Id);
+            var affected = (long)(await cmd.ExecuteScalarAsync())!;
 
             return affected == 0 ? Results.NotFound() : Results.Ok();
         });
@@ -901,7 +1010,7 @@ static class ItemEndpoints
         app.MapGet("/api/items/{id:guid}/status-precheck", async (Guid id, string target, HttpContext ctx) =>
         {
             if (target != "sprawdzany" && target != "wydany")
-                return Results.BadRequest("Sprawdzenie dotyczy wyłącznie przejścia na 'sprawdzany' albo 'wydany'.");
+                return Results.BadRequest("The check only applies to a change to 'sprawdzany' or 'wydany'.");
 
             var info = await GetItemTypeAndStatus(connectionString, id);
             if (info is null)
@@ -950,7 +1059,7 @@ static class ItemEndpoints
         app.MapPatch("/api/items/{id:guid}/status", async (Guid id, StatusRequest body, HttpContext ctx) =>
         {
             if (body.Status != "w_pracy" && body.Status != "sprawdzany" && body.Status != "wydany" && body.Status != "anulowana")
-                return Results.BadRequest("Nieprawidłowy status — dozwolone: 'w_pracy', 'sprawdzany', 'wydany', 'anulowana'.");
+                return Results.BadRequest("Invalid status — allowed: 'w_pracy', 'sprawdzany', 'wydany', 'anulowana'.");
 
             var info = await GetItemTypeAndStatus(connectionString, id);
             if (info is null)
@@ -966,7 +1075,7 @@ static class ItemEndpoints
             var currentStatus = info.Value.Status;
 
             if (itemType != "part" && itemType != "assembly")
-                return Results.BadRequest("Status dotyczy tylko Części i Złożeń.");
+                return Results.BadRequest("Only parts and assemblies have a status.");
 
             var user = (CurrentUser)ctx.Items["CurrentUser"]!;
             // Jedyne miejsce w API, gdzie admin OMIJA blokadę właściciela (w odróżnieniu od
@@ -990,7 +1099,16 @@ static class ItemEndpoints
                 _ => false
             };
             if (!isValidTransition)
-                return Results.BadRequest($"Nie można zmienić statusu z '{currentStatus}' na '{body.Status}'.");
+                return Results.BadRequest($"The status cannot change from '{currentStatus}' to '{body.Status}'.");
+
+            // Opcjonalna reguła "wydaje tylko administrator" (Ustawienia -> Użytkownicy).
+            // Sprawdzana tutaj, nie tylko w interfejsie, bo status zmieniają też makra CAD.
+            // Pociągnięcie komponentów razem ze złożeniem nie omija jej: idzie tym samym
+            // żądaniem, więc odmowa dla złożenia zatrzymuje też komponenty.
+            if (body.Status == "wydany" && currentStatus != "wydany" && user.Role != "admin"
+                && await ReleasePolicy.GetAdminOnlyAsync(conn))
+                return Results.Text("Only an administrator can set the status \"Released\".",
+                    statusCode: StatusCodes.Status403Forbidden);
 
             // Złożenie z anulowanym elementem w BOM-ie (na dowolnej głębokości, nie tylko
             // bezpośrednie dzieci) nie może zostać wydane — komunikat wskazuje który
@@ -1001,7 +1119,7 @@ static class ItemEndpoints
                 var cancelledDescendants = await FindCancelledDescendantLabelsAsync(conn, id);
                 if (cancelledDescendants.Count > 0)
                     return Results.BadRequest(
-                        $"Nie można ustawić statusu \"Wydany\" — złożenie zawiera anulowane elementy: {string.Join(", ", cancelledDescendants)}.");
+                        $"The status \"Released\" cannot be set — the assembly contains cancelled items: {string.Join(", ", cancelledDescendants)}.");
             }
 
             // === Reguła BOM (0.4.1) ===
@@ -1013,8 +1131,8 @@ static class ItemEndpoints
             if (itemType == "assembly" && body.Status != currentStatus
                 && (body.Status == "sprawdzany" || body.Status == "wydany"))
             {
-                var targetLabel = body.Status == "wydany" ? "Wydany" : "Sprawdzany";
-                var requiredLabel = body.Status == "wydany" ? "wydane" : "co najmniej sprawdzone";
+                var targetLabel = body.Status == "wydany" ? "Released" : "In review";
+                var requiredLabel = body.Status == "wydany" ? "released" : "at least in review";
                 var children = await GetDirectBomChildrenAsync(conn, id);
                 var classified = await ClassifyNonConformingChildrenAsync(conn, ctx, user, children, body.Status);
 
@@ -1022,12 +1140,12 @@ static class ItemEndpoints
                 // jest gotowe, nie ma sensu rozmawiać o pojedynczych częściach.
                 if (classified.SubAssemblies.Count > 0)
                     return Results.BadRequest(
-                        $"Nie można ustawić statusu \"{targetLabel}\" — najpierw zajmij się podzłożeniami, " +
-                        $"które nie są jeszcze {requiredLabel}: {string.Join(", ", classified.SubAssemblies.Select(c => c.Label))}.");
+                        $"The status \"{targetLabel}\" cannot be set — first deal with the sub-assemblies " +
+                        $"that are not yet {requiredLabel}: {string.Join(", ", classified.SubAssemblies.Select(c => c.Label))}.");
 
                 if (classified.Blocked.Count > 0)
                     return Results.BadRequest(
-                        $"Nie można ustawić statusu \"{targetLabel}\" — tych komponentów nie da się przestawić: " +
+                        $"The status \"{targetLabel}\" cannot be set — these components cannot be changed: " +
                         string.Join(", ", classified.Blocked.Select(b => $"{b.Child.Label} ({BlockedReasonText(b.Reason)})")) + ".");
 
                 if (classified.Promotable.Count > 0)
@@ -1035,7 +1153,7 @@ static class ItemEndpoints
                     // Bez jawnej zgody nic nie ruszamy — front pokazuje listę i pyta.
                     if (!body.PromoteChildren)
                         return Results.BadRequest(
-                            $"Nie można ustawić statusu \"{targetLabel}\" — te komponenty nie są jeszcze {requiredLabel}: " +
+                            $"The status \"{targetLabel}\" cannot be set — these components are not yet {requiredLabel}: " +
                             string.Join(", ", classified.Promotable.Select(c => c.Label)) + ".");
                     childrenToPromote = classified.Promotable;
                 }
@@ -1064,7 +1182,7 @@ static class ItemEndpoints
                 // Ten sam warunek na poprzedni status co przy złożeniu niżej — jeśli ktoś
                 // zmienił komponent między naszym odczytem a tym UPDATE-em, wycofujemy całość.
                 if (await childCmd.ExecuteNonQueryAsync() == 0)
-                    return Results.Conflict("Status jednego z komponentów zmienił się w międzyczasie — odśwież i spróbuj ponownie.");
+                    return Results.Conflict("One of the components' status changed in the meantime — refresh and try again.");
 
                 await using var childHistoryCmd = new NpgsqlCommand("""
                     INSERT INTO item_status_history (item_id, from_status, to_status, changed_by)
@@ -1116,7 +1234,7 @@ static class ItemEndpoints
             }
 
             if (!rowFound)
-                return Results.Conflict("Status elementu zmienił się w międzyczasie — odśwież i spróbuj ponownie.");
+                return Results.Conflict("The item's status changed in the meantime — refresh and try again.");
 
             // Przejście na "wydany" niejawnie zwalnia właściciela (CASE WHEN w UPDATE-cie
             // wyżej) — w odróżnieniu od jawnego POST /release to zdarzenie nigdzie się dotąd
@@ -1158,6 +1276,17 @@ static class ItemEndpoints
             }
 
             await tx.CommitAsync();
+
+            // "Drawn by" (In review) and "approved by" (Released) onto the drawing PDF of the item
+            // and the components pulled along with it (DrawingStamp.cs). After the commit and
+            // never failing: the status change stands even if a PDF cannot be stamped.
+            if (body.Status is "sprawdzany" or "wydany" && body.Status != currentStatus)
+            {
+                var released = body.Status == "wydany";
+                await DrawingStamp.StampTitleBlockAsync(conn, app.Logger, id, released);
+                foreach (var child in childrenToPromote)
+                    await DrawingStamp.StampTitleBlockAsync(conn, app.Logger, child.Id, released);
+            }
 
             // Komponenty pociągnięte razem ze złożeniem dostają dokładnie takie same
             // powiadomienia, jak gdyby ktoś przestawił je pojedynczo — dla ich autora to
@@ -1228,9 +1357,9 @@ static class ItemEndpoints
                 return ProjectAccessForbidden();
 
             if (info.Value.ItemType != "part" && info.Value.ItemType != "assembly")
-                return Results.BadRequest("Właściciela/blokadę mają tylko Części i Złożenia.");
+                return Results.BadRequest("Only parts and assemblies have an owner lock.");
             if (info.Value.Status == "wydany" || info.Value.Status == "anulowana")
-                return Results.BadRequest("Wydanych ani anulowanych elementów nie można blokować — są zawsze zwolnione.");
+                return Results.BadRequest("Released or cancelled items cannot be locked — they are always unlocked.");
 
             var user = (CurrentUser)ctx.Items["CurrentUser"]!;
             var isAdmin = user.Role == "admin";
@@ -1279,17 +1408,17 @@ static class ItemEndpoints
                 return ProjectAccessForbidden();
 
             if (info.Value.ItemType != "part" && info.Value.ItemType != "assembly")
-                return Results.BadRequest("Właściciela/blokadę mają tylko Części i Złożenia.");
+                return Results.BadRequest("Only parts and assemblies have an owner lock.");
             if (info.Value.Status == "wydany" || info.Value.Status == "anulowana")
-                return Results.BadRequest("Wydane i anulowane elementy są zawsze zwolnione.");
+                return Results.BadRequest("Released and cancelled items are always unlocked.");
             if (!IsOwnerLocked(info.Value.OwnerId, info.Value.OwnerLocked))
-                return Results.BadRequest("Element nie jest zablokowany.");
+                return Results.BadRequest("The item is not locked.");
 
             var user = (CurrentUser)ctx.Items["CurrentUser"]!;
             var isAdmin = user.Role == "admin";
             if (info.Value.OwnerId != user.Id && !isAdmin)
                 return Results.Text(
-                    "Tylko właściciel może zwolnić ten element.", statusCode: StatusCodes.Status403Forbidden);
+                    "Only the owner can unlock this item.", statusCode: StatusCodes.Status403Forbidden);
 
             // Zwolniony element nie ma właściciela — i tak może go edytować każdy, więc nie ma
             // sensu pamiętać, kto ostatnio go blokował. Nowego właściciela nadaje dopiero
@@ -1309,7 +1438,7 @@ static class ItemEndpoints
             var affected = await cmd.ExecuteNonQueryAsync();
 
             if (affected == 0)
-                return Results.Conflict("Właściciel elementu zmienił się w międzyczasie — odśwież i spróbuj ponownie.");
+                return Results.Conflict("The item's owner changed in the meantime — refresh and try again.");
 
             await LogOwnerHistoryAsync(conn, id, "released", user.Id);
 
@@ -1329,11 +1458,12 @@ static class ItemEndpoints
 
             // Odczyt historii rewizji — świadomie otwarty dla KAŻDEGO zalogowanego
             // użytkownika, zob. GET /api/items.
-            const string sql = """
-                SELECT revision_number, comment, created_at
-                FROM item_revision_comments
-                WHERE item_id = @id
-                ORDER BY revision_number;
+            var sql = $"""
+                SELECT rc.revision_number, rc.comment, rc.created_at, {UserNames.FullNameSql("u")}
+                FROM item_revision_comments rc
+                LEFT JOIN users u ON u.id = rc.created_by
+                WHERE rc.item_id = @id
+                ORDER BY rc.revision_number;
                 """;
             await using var cmd = new NpgsqlCommand(sql, conn);
             cmd.Parameters.AddWithValue("id", id);
@@ -1347,7 +1477,8 @@ static class ItemEndpoints
                     revisionNumber = reader.GetInt32(0),
                     revisionLabel = RevisionLabeling.Label(reader.GetInt32(0)),
                     comment = reader.GetString(1),
-                    createdAt = reader.GetDateTime(2)
+                    createdAt = reader.GetDateTime(2),
+                    createdBy = reader.IsDBNull(3) ? null : reader.GetString(3)
                 });
             }
 
@@ -1412,7 +1543,7 @@ static class ItemEndpoints
                 {
                     checkCmd.Parameters.AddWithValue("projectId", body.ProjectId.Value);
                     if (await checkCmd.ExecuteScalarAsync() is null)
-                        return Results.NotFound("Projekt docelowy nie istnieje.");
+                        return Results.NotFound("The target project does not exist.");
                 }
 
                 if (!await HasProjectAccessAsync(conn, ctx, body.ProjectId))
@@ -1461,7 +1592,7 @@ static class ItemEndpoints
         app.MapDelete("/api/items/{id:guid}", async (Guid id, HttpContext httpContext) =>
         {
             if ((httpContext.Items["CurrentUser"] as CurrentUser)?.Role != "admin")
-                return Results.Text("Tylko administrator może usuwać elementy całkowicie z bazy.", statusCode: StatusCodes.Status403Forbidden);
+                return Results.Text("Only an administrator can delete items from the database completely.", statusCode: StatusCodes.Status403Forbidden);
 
             await using var conn = new NpgsqlConnection(connectionString);
             await conn.OpenAsync();
@@ -1710,9 +1841,9 @@ static class ItemEndpoints
     // spoza przeglądarki (makra CAD, curl); przeglądarka tłumaczy sobie sam kod.
     internal static string BlockedReasonText(string reason) => reason switch
     {
-        BlockedCancelled => "anulowany",
-        BlockedOwnerLocked => "zablokowany przez innego użytkownika",
-        BlockedNoAccess => "w projekcie bez dostępu",
+        BlockedCancelled => "cancelled",
+        BlockedOwnerLocked => "locked by another user",
+        BlockedNoAccess => "in a project you cannot access",
         _ => reason,
     };
 
@@ -1834,7 +1965,7 @@ static class ItemEndpoints
     }
 
     internal static IResult ProjectAccessForbidden() =>
-        Results.Text("Brak dostępu do tego projektu.", statusCode: StatusCodes.Status403Forbidden);
+        Results.Text("You do not have access to this project.", statusCode: StatusCodes.Status403Forbidden);
 
     // Właściciel (Właściciel/owner_id + owner_locked) — NIEZALEŻNE od statusu 'w_pracy'/IsLocked
     // powyżej. Dopóki element jest zablokowany, tylko owner_id może go edytować — nawet
@@ -1845,7 +1976,7 @@ static class ItemEndpoints
         !IsOwnerLocked(ownerId, ownerLocked) || ownerId == currentUserId;
 
     internal static IResult OwnerLockedForbidden() => Results.Text(
-        "Ten element jest zablokowany przez innego użytkownika — tylko właściciel może go edytować.",
+        "This item is locked by another user — only the owner can edit it.",
         statusCode: StatusCodes.Status403Forbidden);
 
     // Wpis do panelu "Historia" — kto i kiedy zablokował (przejął na własność) albo zwolnił

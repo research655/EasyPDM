@@ -3,12 +3,14 @@ import {
   Building2,
   ChevronLeft,
   ChevronRight,
+  ClipboardCheck,
   Database,
   Factory,
   FolderKanban,
   Home,
   Layers,
   Settings,
+  Wrench,
   type LucideIcon,
 } from "lucide-react"
 
@@ -25,9 +27,11 @@ interface SidebarOption {
 
 const OPTIONS: SidebarOption[] = [
   { id: "welcome", labelKey: "nav.welcome", icon: Home },
+  { id: "myWork", labelKey: "nav.myWork", icon: ClipboardCheck },
   { id: "projects", labelKey: "nav.projects", icon: FolderKanban },
   { id: "database", labelKey: "nav.database", icon: Database },
   { id: "materials", labelKey: "nav.materials", icon: Layers },
+  { id: "processes", labelKey: "nav.processes", icon: Wrench },
   { id: "manufacturers", labelKey: "nav.manufacturers", icon: Factory },
   { id: "clients", labelKey: "nav.clients", icon: Building2 },
 ]

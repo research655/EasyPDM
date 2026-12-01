@@ -1,11 +1,17 @@
 import type {
   Attachment,
   BackupSchedule,
+  UploadRule,
+  UploadRulesInfo,
   BomEntry,
   Client,
   ClientDetail,
   ClientFileSearchResult,
   ClientName2Detail,
+  ProjectContact,
+  ProjectTeam,
+  AssemblyAssignees,
+  MyWork,
   ClientNode,
   ClientVerification,
   ClientVerificationSummary,
@@ -24,6 +30,7 @@ import type {
   NotificationEntry,
   NotificationPreference,
   NotificationType,
+  Process,
   Project,
   ProjectAttachment,
   ProjectUserAssignment,
@@ -33,6 +40,12 @@ import type {
   StorageInfo,
   CadRequest,
   Tag,
+  TagUsage,
+  MacroToken,
+  DocumentLabel,
+  CompanyProfile,
+  ItemNameSuggestion,
+  ProjectLanguage,
   TransferProgress,
   UsedInEntry,
   UserRole,
@@ -54,6 +67,15 @@ type ProjectWriteBody = {
   closed: boolean
   startDate: string | null
   endDate: string | null
+}
+
+type ProcessWriteBody = {
+  name: string
+  description: string | null
+  forParts: boolean
+  forAssemblies: boolean
+  // Język, w którym zapisuje się nazwa i opis; bez niego domyślny język dokumentacji.
+  languageId?: number
 }
 
 type MaterialWriteBody = {
@@ -93,7 +115,9 @@ async function handleResponse<T>(res: Response): Promise<T> {
   if (!res.ok) {
     const text = await res.text().catch(() => "")
     if (res.status === 401) window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
-    throw new ApiError(res.status, text || `Żądanie nie powiodło się (${res.status}).`)
+    // Komunikaty błędów serwera są po angielsku (zob. TECHNICAL.md), więc i zapasowy tekst dla
+    // odpowiedzi bez treści.
+    throw new ApiError(res.status, text || `Request failed (${res.status}).`)
   }
   if (res.status === 204) return undefined as T
   const text = await res.text()
@@ -106,6 +130,15 @@ function json(body: unknown): RequestInit {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   }
+}
+
+// Today's date as year-month-day in the user's own time zone, for the name of a downloaded
+// documentation ZIP: "5(Assembly).A 2026-11-25.zip" (sorts by date). Sent from the browser
+// because a server in Docker often runs on UTC and would name the wrong day around midnight.
+function localDateForFileName(): string {
+  const d = new Date()
+  const pad = (n: number) => String(n).padStart(2, "0")
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
 
 export const api = {
@@ -131,6 +164,17 @@ export const api = {
       body: JSON.stringify({ closed }),
     }).then((r) => handleResponse<{ id: string; closed: boolean }>(r)),
 
+  // Języki projektu — osobno od pełnego formularza, z tego samego powodu co "zamknięty".
+  setProjectLanguages: (
+    id: string,
+    body: { mainLanguageId: number; multilingual: boolean; languageIds: number[] }
+  ) =>
+    fetch(`${BASE}/projects/${id}/languages`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }).then((r) => handleResponse<void>(r)),
+
   deleteProject: (id: string) =>
     fetch(`${BASE}/projects/${id}`, { method: "DELETE" }).then((r) => handleResponse<void>(r)),
 
@@ -147,13 +191,26 @@ export const api = {
       handleResponse<void>(r)
     ),
 
-  getItems: (params: { search?: string; tag?: string; projectId?: string }) => {
+  // Kilka tagów = element musi mieć wszystkie (zob. GET /api/items).
+  getItems: (params: { search?: string; tags?: string[]; projectId?: string }) => {
     const query = new URLSearchParams()
     if (params.search) query.set("search", params.search)
-    if (params.tag) query.set("tag", params.tag)
+    for (const tag of params.tags ?? []) query.append("tag", tag)
     if (params.projectId) query.set("projectId", params.projectId)
     const qs = query.toString()
     return fetch(`${BASE}/items${qs ? `?${qs}` : ""}`).then((r) => handleResponse<Item[]>(r))
+  },
+
+  // "Cała baza": pierwsze `limit` pasujących; truncated = coś zostało pominięte (serwer ustawia
+  // nagłówek X-Truncated), więc trzeba zawęzić wyszukiwanie.
+  getItemsPage: async (params: { search?: string; tags?: string[]; limit: number }) => {
+    const query = new URLSearchParams()
+    if (params.search) query.set("search", params.search)
+    for (const tag of params.tags ?? []) query.append("tag", tag)
+    query.set("limit", String(params.limit))
+    const res = await fetch(`${BASE}/items?${query.toString()}`)
+    const items = await handleResponse<Item[]>(res)
+    return { items, truncated: res.headers.get("X-Truncated") === "true" }
   },
 
   getItem: (id: string) => fetch(`${BASE}/items/${id}`).then((r) => handleResponse<Item>(r)),
@@ -208,6 +265,21 @@ export const api = {
   // Dopełnienie biletu "wybór elementu dla rysunku SolidWorks" (zob. pending-drawing-ticket.ts)
   // -- makro znalazło kilku kandydatów po drzewie widoków rysunku i nie potrafiło samo
   // rozstrzygnąć, do którego podpiąć plik, więc otworzyło przeglądarkę z listą do wyboru.
+  getDeviceLogin: (code: string) =>
+    fetch(`${BASE}/auth/device/${encodeURIComponent(code)}`).then((r) =>
+      handleResponse<{ userCode: string; client: string; createdAt: string }>(r)
+    ),
+
+  approveDeviceLogin: (code: string) =>
+    fetch(`${BASE}/auth/device/${encodeURIComponent(code)}/approve`, { method: "POST" }).then((r) =>
+      handleResponse<{ client: string }>(r)
+    ),
+
+  denyDeviceLogin: (code: string) =>
+    fetch(`${BASE}/auth/device/${encodeURIComponent(code)}/deny`, { method: "POST" }).then((r) =>
+      handleResponse<void>(r)
+    ),
+
   resolveDrawingTicket: (ticket: string, itemId: string, exportPdf: boolean) =>
     fetch(`${BASE}/drawing-tickets/${ticket}/resolve`, json({ itemId, exportPdf })).then((r) =>
       handleResponse<void>(r)
@@ -286,6 +358,9 @@ export const api = {
   deleteNotification: (id: string) =>
     fetch(`${BASE}/notifications/${id}`, { method: "DELETE" }).then((r) => handleResponse<void>(r)),
 
+  deleteAllNotifications: () =>
+    fetch(`${BASE}/notifications`, { method: "DELETE" }).then((r) => handleResponse<void>(r)),
+
   getNotificationPreferences: () =>
     fetch(`${BASE}/notification-preferences`).then((r) => handleResponse<NotificationPreference[]>(r)),
 
@@ -309,6 +384,78 @@ export const api = {
   fileDownloadUrl: (itemId: string) => `${BASE}/items/${itemId}/file`,
 
   getTags: () => fetch(`${BASE}/tags`).then((r) => handleResponse<Tag[]>(r)),
+
+  getProjectLanguages: () =>
+    fetch(`${BASE}/project-languages`).then((r) => handleResponse<ProjectLanguage[]>(r)),
+
+  addProjectLanguage: (body: { name: string; code: string }) =>
+    fetch(`${BASE}/project-languages`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }).then((r) => handleResponse<{ id: number }>(r)),
+
+  updateProjectLanguage: (id: number, body: { name: string; code: string }) =>
+    fetch(`${BASE}/project-languages/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }).then((r) => handleResponse<void>(r)),
+
+  setDefaultProjectLanguage: (id: number) =>
+    fetch(`${BASE}/project-languages/${id}/default`, { method: "PUT" }).then((r) => handleResponse<void>(r)),
+
+  removeProjectLanguage: (id: number) =>
+    fetch(`${BASE}/project-languages/${id}`, { method: "DELETE" }).then((r) => handleResponse<void>(r)),
+
+  getItemNames: (languageId: number, itemType: "part" | "assembly", search: string) =>
+    fetch(
+      `${BASE}/item-names?languageId=${languageId}&itemType=${itemType}&search=${encodeURIComponent(search)}`
+    ).then((r) => handleResponse<ItemNameSuggestion[]>(r)),
+
+  getCompany: () => fetch(`${BASE}/settings/company`).then((r) => handleResponse<CompanyProfile>(r)),
+
+  setCompanyName: (name: string) =>
+    fetch(`${BASE}/settings/company`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    }).then((r) => handleResponse<void>(r)),
+
+  uploadCompanyLogo: (file: File) => {
+    const form = new FormData()
+    form.append("file", file)
+    return fetch(`${BASE}/settings/company/logo`, { method: "PUT", body: form }).then((r) => handleResponse<void>(r))
+  },
+
+  removeCompanyLogo: () =>
+    fetch(`${BASE}/settings/company/logo`, { method: "DELETE" }).then((r) => handleResponse<void>(r)),
+
+  // Znacznik czasu w adresie omija pamięć podręczną przeglądarki po wgraniu nowego logo.
+  companyLogoUrl: (version: string | null) => `${BASE}/settings/company/logo?v=${encodeURIComponent(version ?? "")}`,
+
+  getDocumentLabels: (languageId: number) =>
+    fetch(`${BASE}/document-labels/${languageId}`).then((r) => handleResponse<DocumentLabel[]>(r)),
+
+  // Pusty tekst przywraca podpis wbudowany.
+  setDocumentLabels: (languageId: number, labels: Record<string, string>) =>
+    fetch(`${BASE}/document-labels/${languageId}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ labels }),
+    }).then((r) => handleResponse<void>(r)),
+
+  getMacroTokens: () => fetch(`${BASE}/macro-tokens`).then((r) => handleResponse<MacroToken[]>(r)),
+
+  revokeMacroToken: (id: string) =>
+    fetch(`${BASE}/macro-tokens/${id}`, { method: "DELETE" }).then((r) => handleResponse<void>(r)),
+
+  getTagUsage: () => fetch(`${BASE}/settings/tags`).then((r) => handleResponse<TagUsage[]>(r)),
+
+  deleteTagEverywhere: (name: string) =>
+    fetch(`${BASE}/settings/tags/${encodeURIComponent(name)}`, { method: "DELETE" }).then((r) =>
+      handleResponse<void>(r)
+    ),
 
   addTag: (itemId: string, name: string) =>
     fetch(`${BASE}/items/${itemId}/tags`, json({ name })).then((r) => handleResponse<void>(r)),
@@ -387,14 +534,21 @@ export const api = {
   getItemDocumentationExtensions: (itemId: string) =>
     fetch(`${BASE}/items/${itemId}/documentation/extensions`).then((r) => handleResponse<string[]>(r)),
 
-  itemDocumentationUrl: (itemId: string, extensions: string[]) =>
-    `${BASE}/items/${itemId}/documentation?${extensions.map((e) => `ext=${encodeURIComponent(e)}`).join("&")}`,
+  itemDocumentationUrl: (itemId: string, extensions: string[], bom: string[] = []) =>
+    `${BASE}/items/${itemId}/documentation?${[
+      ...extensions.map((e) => `ext=${encodeURIComponent(e)}`),
+      ...bom.map((b) => `bom=${encodeURIComponent(b)}`),
+      `date=${encodeURIComponent(localDateForFileName())}`,
+    ].join("&")}`,
 
   getProjectDocumentationExtensions: (projectId: string) =>
     fetch(`${BASE}/projects/${projectId}/documentation/extensions`).then((r) => handleResponse<string[]>(r)),
 
   projectDocumentationUrl: (projectId: string, extensions: string[]) =>
-    `${BASE}/projects/${projectId}/documentation?${extensions.map((e) => `ext=${encodeURIComponent(e)}`).join("&")}`,
+    `${BASE}/projects/${projectId}/documentation?${[
+      ...extensions.map((e) => `ext=${encodeURIComponent(e)}`),
+      `date=${encodeURIComponent(localDateForFileName())}`,
+    ].join("&")}`,
 
   getMaterials: () => fetch(`${BASE}/materials`).then((r) => handleResponse<Material[]>(r)),
 
@@ -410,6 +564,28 @@ export const api = {
 
   removeMaterial: (id: number) =>
     fetch(`${BASE}/materials/${id}`, { method: "DELETE" }).then((r) => handleResponse<void>(r)),
+
+  getProcesses: () => fetch(`${BASE}/processes`).then((r) => handleResponse<Process[]>(r)),
+
+  addProcess: (body: ProcessWriteBody) =>
+    fetch(`${BASE}/processes`, json(body)).then((r) => handleResponse<{ id: number }>(r)),
+
+  updateProcess: (id: number, body: ProcessWriteBody) =>
+    fetch(`${BASE}/processes/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }).then((r) => handleResponse<void>(r)),
+
+  setProcessTexts: (id: number, texts: { languageId: number; name: string; description: string | null }[]) =>
+    fetch(`${BASE}/processes/${id}/texts`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ texts }),
+    }).then((r) => handleResponse<void>(r)),
+
+  removeProcess: (id: number) =>
+    fetch(`${BASE}/processes/${id}`, { method: "DELETE" }).then((r) => handleResponse<void>(r)),
 
   getManufacturers: (search?: string) =>
     fetch(`${BASE}/manufacturers${search ? `?search=${encodeURIComponent(search)}` : ""}`).then(
@@ -529,6 +705,104 @@ export const api = {
     fetch(`${BASE}/clients/${clientId}/name2`, json({ name2 })).then((r) =>
       handleResponse<{ id: number }>(r)
     ),
+
+  getProjectContacts: (projectId: string) =>
+    fetch(`${BASE}/projects/${projectId}/contacts`).then((r) => handleResponse<ProjectContact[]>(r)),
+
+  addProjectContact: (projectId: string, contactId: number, role: string) =>
+    fetch(`${BASE}/projects/${projectId}/contacts`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ contactId, role }),
+    }).then((r) => handleResponse<{ id: number }>(r)),
+
+  updateProjectContactRole: (projectId: string, id: number, role: string) =>
+    fetch(`${BASE}/projects/${projectId}/contacts/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ role }),
+    }).then((r) => handleResponse<void>(r)),
+
+  removeProjectContact: (projectId: string, id: number) =>
+    fetch(`${BASE}/projects/${projectId}/contacts/${id}`, { method: "DELETE" }).then((r) =>
+      handleResponse<void>(r)
+    ),
+
+  getProjectTeam: (projectId: string) =>
+    fetch(`${BASE}/projects/${projectId}/team`).then((r) => handleResponse<ProjectTeam>(r)),
+
+  setProjectLeadUser: (projectId: string, userId: string | null) =>
+    fetch(`${BASE}/projects/${projectId}/lead-user`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ userId }),
+    }).then((r) => handleResponse<void>(r)),
+
+  addProjectTeamMember: (projectId: string, userId: string, role: string) =>
+    fetch(`${BASE}/projects/${projectId}/team`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ userId, role }),
+    }).then((r) => handleResponse<{ id: number }>(r)),
+
+  updateProjectTeamRole: (projectId: string, id: number, role: string) =>
+    fetch(`${BASE}/projects/${projectId}/team/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ role }),
+    }).then((r) => handleResponse<void>(r)),
+
+  removeProjectTeamMember: (projectId: string, id: number) =>
+    fetch(`${BASE}/projects/${projectId}/team/${id}`, { method: "DELETE" }).then((r) => handleResponse<void>(r)),
+
+  getMyWork: () => fetch(`${BASE}/my-work`).then((r) => handleResponse<MyWork>(r)),
+
+  addProgress: (itemId: string, note: string, percent: number) =>
+    fetch(`${BASE}/items/${itemId}/progress`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ note, percent }),
+    }).then((r) => handleResponse<{ id: number }>(r)),
+
+  deleteProgress: (id: number) =>
+    fetch(`${BASE}/progress/${id}`, { method: "DELETE" }).then((r) => handleResponse<void>(r)),
+
+  reviewProgress: (id: number, status: "accepted" | "remarks", comment: string) =>
+    fetch(`${BASE}/progress/${id}/review`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status, comment }),
+    }).then((r) => handleResponse<void>(r)),
+
+  getProgressPolicy: () =>
+    fetch(`${BASE}/settings/progress-policy`).then((r) => handleResponse<{ deleteMinutes: number }>(r)),
+
+  setProgressPolicy: (deleteMinutes: number) =>
+    fetch(`${BASE}/settings/progress-policy`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ deleteMinutes }),
+    }).then((r) => handleResponse<{ deleteMinutes: number }>(r)),
+
+  getAssemblyAssignees: (itemId: string) =>
+    fetch(`${BASE}/items/${itemId}/assignees`).then((r) => handleResponse<AssemblyAssignees>(r)),
+
+  addAssemblyAssignee: (itemId: string, userId: string) =>
+    fetch(`${BASE}/items/${itemId}/assignees`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ userId }),
+    }).then((r) => handleResponse<void>(r)),
+
+  setAssemblyAssigneeLead: (itemId: string, userId: string, isLead: boolean) =>
+    fetch(`${BASE}/items/${itemId}/assignees/${userId}/lead`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ isLead }),
+    }).then((r) => handleResponse<void>(r)),
+
+  removeAssemblyAssignee: (itemId: string, userId: string) =>
+    fetch(`${BASE}/items/${itemId}/assignees/${userId}`, { method: "DELETE" }).then((r) => handleResponse<void>(r)),
 
   getClientName2: (clientId: number, name2Id: number) =>
     fetch(`${BASE}/clients/${clientId}/name2/${name2Id}`).then((r) =>
@@ -658,12 +932,29 @@ export const api = {
       handleResponse<{ path: string; migratedFiles: number }>(r)
     ),
 
-  clearDatabase: (scope: { projects: boolean; materials: boolean; manufacturers: boolean; clients: boolean }) =>
+  clearDatabase: (scope: {
+    projects: boolean
+    materials: boolean
+    processes: boolean
+    manufacturers: boolean
+    clients: boolean
+    company: boolean
+  }) =>
     fetch(`${BASE}/settings/storage/clear-database`, json(scope)).then((r) =>
       handleResponse<{ deletedProjects: number; deletedFiles: number }>(r)
     ),
 
   backupUrl: () => `${BASE}/settings/backup`,
+
+  getUploadRules: () =>
+    fetch(`${BASE}/settings/upload-rules`).then((r) => handleResponse<UploadRulesInfo>(r)),
+
+  setUploadRules: (rules: UploadRule[]) =>
+    fetch(`${BASE}/settings/upload-rules`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ rules }),
+    }).then((r) => handleResponse<{ rules: UploadRule[] }>(r)),
 
   getBackupSchedule: () =>
     fetch(`${BASE}/settings/backup-schedule`).then((r) => handleResponse<BackupSchedule>(r)),
@@ -686,6 +977,26 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ prefix }),
     }).then((r) => handleResponse<{ rodzaj: string; prefix: string | null }>(r)),
+
+  getCatalogPolicy: () =>
+    fetch(`${BASE}/settings/catalog-policy`).then((r) => handleResponse<{ adminOnly: boolean }>(r)),
+
+  setCatalogPolicy: (adminOnly: boolean) =>
+    fetch(`${BASE}/settings/catalog-policy`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ adminOnly }),
+    }).then((r) => handleResponse<{ adminOnly: boolean }>(r)),
+
+  getReleasePolicy: () =>
+    fetch(`${BASE}/settings/release-policy`).then((r) => handleResponse<{ adminOnly: boolean }>(r)),
+
+  setReleasePolicy: (adminOnly: boolean) =>
+    fetch(`${BASE}/settings/release-policy`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ adminOnly }),
+    }).then((r) => handleResponse<{ adminOnly: boolean }>(r)),
 
   getItemNumberFormat: () =>
     fetch(`${BASE}/settings/item-number-format`).then((r) =>
@@ -713,11 +1024,12 @@ export const api = {
       body: JSON.stringify({ nextNumber }),
     }).then((r) => handleResponse<void>(r)),
 
-  restoreBackup: (file: File) => {
+  restoreBackup: (file: File, replaceFilesDespiteErrors: boolean) => {
     const formData = new FormData()
     formData.append("file", file)
+    if (replaceFilesDespiteErrors) formData.append("replaceFilesDespiteErrors", "true")
     return fetch(`${BASE}/settings/restore`, { method: "POST", body: formData }).then((r) =>
-      handleResponse<{ success: boolean; warnings: string; filesRestored: number }>(r)
+      handleResponse<{ success: boolean; warnings: string; filesRestored: number; filesReplaced: boolean }>(r)
     )
   },
 
@@ -782,7 +1094,10 @@ export const api = {
   projectAttachmentDownloadUrl: (attachmentId: string) =>
     `${BASE}/project-attachments/${attachmentId}/download`,
 
-  attachmentDownloadUrl: (attachmentId: string) => `${BASE}/attachments/${attachmentId}/file`,
+  // `version` (Attachment.version) makes the URL change when the file does, so a preview whose
+  // file the server rewrote under the same id -- the drawing stamp -- loads the new one.
+  attachmentDownloadUrl: (attachmentId: string, version?: string | null) =>
+    `${BASE}/attachments/${attachmentId}/file${version ? `?v=${encodeURIComponent(version)}` : ""}`,
 
   login: (username: string, password: string) =>
     fetch(`${BASE}/auth/login`, json({ username, password })).then((r) =>
@@ -807,13 +1122,22 @@ export const api = {
     username: string
     password: string
     displayName: string
+    firstName: string
+    lastName: string
     email: string | null
     role: UserRole
   }) => fetch(`${BASE}/users`, json(body)).then((r) => handleResponse<{ id: string }>(r)),
 
   updateUser: (
     id: string,
-    body: { displayName?: string; email?: string; role?: UserRole; password?: string }
+    body: {
+      displayName?: string
+      firstName?: string
+      lastName?: string
+      email?: string
+      role?: UserRole
+      password?: string
+    }
   ) =>
     fetch(`${BASE}/users/${id}`, {
       method: "PATCH",
