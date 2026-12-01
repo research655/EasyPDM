@@ -18,6 +18,6 @@ Updated: 2026-11-30 -- Claude (vault worker, upstream 0.10.1 merge)
 ## Pointers
 - Branch_States: generated (state_manager.py branches)
 - Backlog: BACKLOG.md
-- Latest_ADR: V-016
-- Kept_Branches: spark/admin-only-release (superseded by V-011; delete on Daniel's word)
-- Question_Counter: D11
+- Latest_ADR: V-018
+- Kept_Branches: none (spark/admin-only-release: Daniel said delete, F7a; tap Delete on GitHub)
+- Question_Counter: D13

@@ -172,3 +172,25 @@ disagrees, these entries win.
 - Rejected: turning the switch on for sparkCAD now; removing the switch.
 - Supersedes: none.
 - Reopen if: Daniel turns the switch on, or asks for it to be on by default.
+
+## V-017: The web app numbers items too; the kind is picked from the file (2026-11-30, Daniel, D9a)
+- Status: Accepted
+- Context: Items created in the vault's web app (not from Fusion) showed EasyPDM's old numbers.
+- Decision: Creating a made item in the web app takes the next vault number (V-004, V-005). The kind is picked
+  automatically from the uploaded file type and shown for the user to change, because one file type can mean
+  either a part or an assembly (a DXF or a PDF). Every file type agreed so far (drawing PDF, DXF, STEP,
+  editable drawing file, .nc, G-code, sliced files) stays allowed; keep the rule simple and flexible.
+- Rejected: web-made items stay unnumbered until Fusion numbers them.
+- Supersedes: none.
+- Reopen if: D10 (must the kind match the item type) is answered.
+
+## V-018: V-011 is its own approval check; the admin switch is an extra option (2026-11-30, coordinator, D13a)
+- Status: Accepted
+- Context: With upstream's "only admins can release" switch off, plain EasyPDM lets the author release their
+  own change, which V-011 forbids.
+- Decision: When V8 is built, V-011 is enforced as its own check that always applies (anyone who did not make
+  the change approves; admins may approve their own). Upstream's admin switch (V-016) stays an extra option on
+  top. Taken as the one real choice (it is what V-011 and V-016 already say).
+- Rejected: deciding later.
+- Supersedes: none.
+- Reopen if: Daniel turns the admin switch on (V-016).
