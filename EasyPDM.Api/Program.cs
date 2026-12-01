@@ -220,6 +220,7 @@ app.MapNotificationEndpoints(connectionString);
 app.MapTransferProgressEndpoints(transferProgressStore, connectionString);
 app.MapCadRequestEndpoints(cadRequestStore);
 app.MapPartNumberEndpoints(connectionString);
+app.MapPackageEndpoints(connectionString, storage, uploadPolicy);
 
 // Bez rejestracji w DI (patrz komentarz w ScheduledBackupService.cs) — uruchamiane ręcznie,
 // z tokenem powiązanym z zamykaniem aplikacji, żeby pętla zatrzymała się razem z serwerem.
