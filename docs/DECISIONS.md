@@ -217,3 +217,23 @@ disagrees, these entries win.
 - Rejected: EasyPDM as reference only; EasyPDM's one shared counter; keeping only the newest files; option B now.
 - Supersedes: open questions D10, G1 to G6 of 2026-11-30.
 - Reopen if: storage size becomes a concern (G3); the repo moves into the IAP (G7).
+
+## V-020: The vault is built in the IAP SparkCAD module; this fork is reference only (2026-12-02, Daniel, N3a)
+- Status: Accepted. Recorded here by the project coordinator thread (reconcile of 2026-12-02 pushes).
+- Context: V-019 G6a (2026-12-01) kept this fork as the vault. On 2026-12-02 Daniel answered N3a in the Spark
+  Robotic project chat: the vault is built INTO the internal apps platform's SparkCAD module, reusing the SparkPDM
+  workflow; EasyPDM is a reference only. The IAP side already carries the V1-V8 build list over as behaviours to
+  rebuild in TypeScript (internal-apps-platform branch `Dan_SparkCAD-Module`, `docs/spark_cad_design/PLAN.md`,
+  "Vault build list carried over from the EasyPDM fork", commit 4fa535e). Newer answers win (Daniel, 2026-12-01).
+- Decision:
+  - No new vault milestones are built in this repo. SPEC V1-V8, V-001 to V-019 and the V2 package-upload code stay as
+    the design reference the IAP build copies behaviour from (not code). The add-in keeps the same hand-over contract
+    (sr-drawing-pack `docs/engine/handover-schema.md`).
+  - The urgent 3D-printed / laser-cut parts item (BACKLOG 2026-12-02, H1) is built in IAP SparkCAD, on top of
+    SparkCAD pass 1 (IAP PR #168, already on `dev`), not here.
+  - Maker files follow sr-drawing-pack ADR-087: CO2 laser, fiber deck and engraver = DXF; router = `.nc` / `.gcode`;
+    tube laser = STEP; 3D print = STEP + sliced file / gcode (no STL). `.nc` is not a laser file.
+- Rejected: V-019 G6a (this fork as the vault).
+- Supersedes: V-019 G6a; V-001 where it names this fork as the vault. The rest of V-019 (G1a, G2a, G3a, G5a, D10a)
+  carries over to the IAP build as behaviour.
+- Reopen if: Daniel moves the vault back here.
