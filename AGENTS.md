@@ -5,6 +5,9 @@ STEP, editable drawing file and maker files (DXF, .nc, G-code, sliced files), ha
 approvals and revs, and answers "contains" and "where used". Drawings themselves are made by the
 sr-drawing-pack drawing tool (Fusion add-in + engine); this repo receives them.
 
+**Reference only since 2026-12-02 (V-020, Daniel N3a):** the vault is now built in the internal apps platform's
+SparkCAD module (branch `Dan_SparkCAD-Module`). Do not start new vault milestones here; read this repo for design.
+
 ## Read first, before starting work or asking
 1. This file. 2. `docs/DECISIONS.md` (binding). 3. `docs/SPEC.md` (the plan and done criteria; build exactly
 this, see `.claude/rules/sparkcad-plan.md`). 4. Live state: `STATE.md` on main, this branch's `STATE-<slug>.md`
