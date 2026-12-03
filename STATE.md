@@ -13,11 +13,11 @@ Updated: 2026-12-02 -- Claude (project reconcile, V-020)
 - Detail: none
 
 ## Next Single Step
-- [NEXT] None here. Vault work, the urgent printed/laser parts item (H1) and H2 continue in IAP SparkCAD.
+- [NEXT] None here. Vault work, the urgent printed/laser parts item (H1a) continue in IAP SparkCAD; H2a own viewer only.
 
 ## Pointers
 - Branch_States: generated (state_manager.py branches)
 - Backlog: BACKLOG.md
 - Latest_ADR: V-020
 - Kept_Branches: none (spark/admin-only-release: Daniel said delete, F7a; tap Delete on GitHub)
-- Question_Counter: H2 (open: H2 in BACKLOG.md 2026-12-02; project-wide next free ID is N9)
+- Question_Counter: H2 (H1a, H2a answered 2026-12-02/03; project-wide next free ID is P1)
