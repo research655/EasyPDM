@@ -237,3 +237,17 @@ disagrees, these entries win.
 - Supersedes: V-019 G6a; V-001 where it names this fork as the vault. The rest of V-019 (G1a, G2a, G3a, G5a, D10a)
   carries over to the IAP build as behaviour.
 - Reopen if: Daniel moves the vault back here.
+
+## V-021: This fork is not reference only (2026-12-04, Daniel)
+- Status: Accepted
+- Context: V-020 (2026-12-02, N3a, recorded by another thread) made this fork a design reference only, with the
+  vault rebuilt in IAP SparkCAD. On 2026-12-04 Daniel said: "Easy pdm is not reference only." Earlier (2026-12-01,
+  V-019 G7) he said he plans to move this repo into the Spark Robotic IAP repo.
+- Decision: V-020's "reference only" is withdrawn. This fork's code is part of the sparkCAD system again. How it
+  joins the IAP (its own service behind the IAP front door, moved into the IAP repo, or another way) is open:
+  question P1 in the SR Drawing Pack project chat. Until P1 is answered, no new vault code is built here or in IAP
+  SparkCAD that assumes either answer.
+- Rejected: reference only (V-020).
+- Supersedes: V-020's "reference only" and "no new vault milestones here" lines; the rest of V-020 (maker-file
+  types per sr-drawing-pack ADR-087, the urgent printed/laser item living in IAP SparkCAD) stands until P1.
+- Reopen if: Daniel answers P1.
