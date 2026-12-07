@@ -20,4 +20,4 @@ Updated: 2026-12-02 -- Claude (project reconcile, V-020)
 - Backlog: BACKLOG.md
 - Latest_ADR: V-021
 - Kept_Branches: none (spark/admin-only-release: Daniel said delete, F7a; tap Delete on GitHub)
-- Question_Counter: H2 (H1a, H2a answered 2026-12-02/03; project-wide next free ID is P1)
+- Question_Counter: Q6
