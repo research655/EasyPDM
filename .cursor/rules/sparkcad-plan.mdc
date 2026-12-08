@@ -7,8 +7,9 @@ alwaysApply: true
 
 # sparkCAD plan is binding (always on)
 
-- Not reference only (V-021, 2026-12-04): this fork's code is part of sparkCAD again; how it joins the IAP is open
-  (P1), so build nothing new here that assumes an answer. This fork is Spark Robotic's sparkCAD vault. Build what `docs/SPEC.md` and `docs/DECISIONS.md` say, exactly.
+- Parts bin for IAP sparkCAD (V-022, 2026-12-08, supersedes V-021's open P1): the IAP sparkCAD vault is the one
+  vault; this fork is not run as a service. Its tests and code are reused in the IAP where they help. Build no new
+  vault feature here; follow `docs/SPEC.md` and `docs/DECISIONS.md` as the reference for what the IAP rebuilds.
 - Do not swap in another design, an upstream EasyPDM behaviour, or an older sparkCAD plan when the SPEC says
   otherwise. Where the SPEC is silent or a step cannot be done as written, stop and ask Daniel with a question ID;
   record his answer as an ADR before building on it.
