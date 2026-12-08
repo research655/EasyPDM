@@ -266,3 +266,13 @@ disagrees, these entries win.
 - Supersedes: V-021's open question (P1) and its "nothing new is built until P1" hold. Matches sr-drawing-pack
   ADR-102.
 - Reopen if: none.
+
+## V-023: Spark-Robotic owns every shipping repo at release (2026-12-08, Daniel)
+- Status: Accepted (rule)
+- Context: Daniel, 2026-12-08: "each will have to be spark robotic owned repos when it's time." This fork lives under
+  research655 and is to be archived once nothing more is taken from it (V-022).
+- Decision: if any part of this fork is still kept or shipped at the SparkCAD release gate, it is transferred to the
+  Spark-Robotic GitHub organization first. If nothing from it ships, it is archived as V-022 says. Matches
+  sr-drawing-pack ADR-106.
+- Rejected: shipping from a repo under a personal account.
+- Reopen if: none.
