@@ -251,3 +251,18 @@ disagrees, these entries win.
 - Supersedes: V-020's "reference only" and "no new vault milestones here" lines; the rest of V-020 (maker-file
   types per sr-drawing-pack ADR-087, the urgent printed/laser item living in IAP SparkCAD) stands until P1.
 - Reopen if: Daniel answers P1.
+
+## V-022: The IAP sparkCAD vault stays the one vault; this fork's tests and code are reused where they help (2026-12-08, Daniel, S6a)
+- Status: Accepted
+- Context: V-021 (2026-12-04) withdrew "reference only" and left open how this fork joins the IAP (P1 in the SR Drawing
+  Pack project chat; merge plan in sr-drawing-pack `docs/RESEARCH.md`, 2026-12-04). Since then the IAP built the
+  sparkCAD workflow, approvals and part types on staging (migrations 0204 to 0207). Daniel answered S6 on 2026-12-08.
+- Decision: the IAP sparkCAD vault is the one vault, with one part-number counter (J2a). This fork is not run as a
+  second service. Its code is used where it helps: the `EasyPDM.Api.Tests` cases become the checklist for the IAP's
+  SQL and unit tests, and pieces are ported to the IAP stack (TypeScript, Supabase) as needed. The fork is archived
+  once nothing more is taken from it.
+- Rejected: this fork as its own service behind the IAP front door (S6b); its code moved into the IAP repo as a
+  reference folder (S6c).
+- Supersedes: V-021's open question (P1) and its "nothing new is built until P1" hold. Matches sr-drawing-pack
+  ADR-102.
+- Reopen if: none.

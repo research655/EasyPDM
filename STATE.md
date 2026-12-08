@@ -2,22 +2,24 @@
 Repo: easypdm
 Branch: main
 Last_Verified_SHA: fe54169
-Updated: 2026-12-02 -- Claude (project reconcile, V-020)
+Updated: 2026-12-08 -- Claude Code (SparkCAD project thread), S6a recorded as V-022
 
 ## Current Goal
-- Objective: Not reference only (V-021, Daniel 2026-12-04). How this fork joins the IAP is open (P1); nothing new is built until then.
-- Spec_Ref: docs/SPEC.md#milestones-and-done-criteria (reference)
+- Objective: Parts bin for IAP sparkCAD (V-022): its tests become the IAP checklist and pieces are ported where they
+  help; no second service. Archive the fork once nothing more is taken from it.
+- Spec_Ref: docs/DECISIONS.md V-022; docs/SPEC.md (reference)
 
 ## Active Blocker
 - Status: NONE
 - Detail: none
 
 ## Next Single Step
-- [NEXT] Record Daniel's P1 answer (how EasyPDM joins the IAP) as V-022, then plan the work from it.
+- [NEXT] When IAP sparkCAD builds the counter or package upload (V1, V2), copy the matching EasyPDM.Api.Tests cases
+  into its SQL and unit test checklist.
 
 ## Pointers
 - Branch_States: generated (state_manager.py branches)
 - Backlog: BACKLOG.md
-- Latest_ADR: V-021
+- Latest_ADR: V-022
 - Kept_Branches: none (spark/admin-only-release: Daniel said delete, F7a; tap Delete on GitHub)
 - Question_Counter: Q6
