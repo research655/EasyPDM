@@ -3,5 +3,7 @@
   "stores": [
     "code",
     "docs"
-  ]
+  ],
+  "branch_mode": "short-lived",
+  "base_branch": "main"
 }
