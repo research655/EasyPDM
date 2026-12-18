@@ -5,8 +5,9 @@ Last_Verified_SHA: fe54169
 Updated: 2026-12-18 -- Claude (state-fresh CI check added)
 
 ## Current Goal
-- Objective: Parts bin for IAP sparkCAD (V-022): its tests become the IAP checklist and pieces are ported where they. The state-fresh CI check fails a code PR that leaves this STATE.md unchanged (label no-state-change skips it).
-  help; no second service. Archive the fork once nothing more is taken from it.
+- Objective: Parts bin for IAP sparkCAD (V-022): its tests become the IAP checklist and pieces are ported where they
+  help; no second service. Archive the fork once nothing more is taken from it. The state-fresh CI check fails a
+  code PR that leaves this STATE.md unchanged (label no-state-change skips it).
 - Spec_Ref: docs/DECISIONS.md V-022; docs/SPEC.md (reference)
 
 ## Active Blocker
